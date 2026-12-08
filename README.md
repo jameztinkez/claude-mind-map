@@ -56,8 +56,14 @@ From a terminal: `python3 scripts/launch.py app [port]`.
   - Step through clusters, largest first, with ←/→ (one at a time) or ↑/↓ (ten at a time), or with the ‹ › « » buttons on the bottom bar. The side panel shows which cluster you're on, e.g. "2/14".
 - **Colour** shows a type family: orange for work items, blue for systems and code, rose for topics and decisions, grey for other types. Only three hues stay distinguishable across all pairs on the black console background (checked with the dataviz palette validator). The console's own frame colours are decoration only. Labels, the legend, tooltips and the table view show each node's exact type.
 - **Clicking a node** also highlights its neighbours and opens its details: summary, link, aliases, relationships and conversations. ⌘/Ctrl-click opens the node's URL directly.
-- **Opening conversations:** claude.ai chats open by URL. Claude Code sessions show their `claude --resume` command, and on macOS there's a **Resume in Terminal** button.
-- **Filters:** source, type, project, model, date range and minimum mentions. You can also search, hide chats (entities discussed together are then linked directly) and switch to a table view.
+- **Links:** the info panel on the right collects a node's web links: its own, its related nodes' and the claude.ai pages of its conversations. Click one to open it in a new tab.
+- **Opening conversations in Claude Desktop:** each conversation has an **Open in Claude Desktop** link.
+  - claude.ai chats and web Code sessions use `claude://claude.ai/...`.
+  - Local Claude Code sessions use `claude://resume?session=<id>`, which opens the session in Desktop's Code tab and imports it first if needed.
+  - Chats that exist on claude.ai also get an **Open on claude.ai** link.
+- **Full screen:** the **Full screen** button on the console bar hides the sidebar and page header and puts the browser into full screen. Where the browser refuses, the same layout still fills the window. The map always sizes itself to the screen space left below it.
+- **Table:** the **Table** button on the console bar swaps the map for a sortable table of the same entities, with clickable links. Clicking a row shows its details, and **Map** switches back.
+- **Filters:** source, type, project, model, date range and minimum mentions. You can also search, and hide chats (entities discussed together are then linked directly).
 - **Works offline:** the graph library is bundled locally in `src/mindmap/app/component/vendor.js`. To rebuild it, run `npm install && npm run build` in `tools/vendor`.
 
 ## Backfilling past conversations

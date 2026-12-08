@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -285,7 +286,61 @@ def entity_table(snap: Snapshot, graph: dict) -> list[dict]:
     for n in graph["nodes"]:
         if n["kind"] != "entity":
             continue
-        rows.append({"Label": n["label"], "Type": n["type"], "Family": FAMILIES[n["family"]]["label"],
+        rows.append({"id": n["id"], "Label": n["label"], "Type": n["type"], "Family": FAMILIES[n["family"]]["label"],
                      "Mentions": n["mentions"], "Chats": n["chats"], "URL": n["url"] or "",
                      "Summary": n["summary"] or ""})
     return sorted(rows, key=lambda r: (-r["Mentions"], r["Label"].casefold()))
+
+
+# ------------------------------------------------------------------- links
+
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def chat_open_links(c: dict) -> list[dict]:
+    """Ways to reopen a chat: in Claude Desktop (claude:// deep links) and on the claude.ai website.
+
+    - claude.ai chats and web Code sessions: ``claude://claude.ai/<path>`` opens them in Desktop.
+    - Local Claude Code sessions: ``claude://resume?session=<uuid>`` opens (importing if
+      needed) the session in Desktop's Code tab. There's no web version of those.
+    """
+    from .repo import CHAT_URL_RE
+    links = []
+    url = c.get("url") or ""
+    m = CHAT_URL_RE.match(url)
+    if m:
+        path = f"chat/{m.group('uuid')}" if m.group("uuid") else f"code/session_{m.group('session')}"
+        links.append({"label": "Open in Claude Desktop", "url": f"claude://claude.ai/{path}", "kind": "desktop"})
+        links.append({"label": "Open on claude.ai", "url": f"https://claude.ai/{path}", "kind": "web"})
+    elif c.get("source") == "claude-code" and _UUID_RE.match(c.get("session_id") or ""):
+        links.append({"label": "Open in Claude Desktop", "url": f"claude://resume?session={c['session_id']}",
+                      "kind": "desktop"})
+    return links
+
+
+def references(snap: Snapshot, entity: dict | None = None, chat: dict | None = None) -> list[dict]:
+    """External web links worth following from a node: its own URL, its neighbours' URLs and
+    the claude.ai pages of its conversations. Each is {label, url, note}; de-duplicated."""
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def add(label: str, url: str | None, note: str) -> None:
+        if url and url.startswith(("https://", "http://")) and url not in seen:
+            seen.add(url)
+            out.append({"label": label, "url": url, "note": note})
+
+    if entity:
+        add(entity["label"], entity.get("url"), entity["type"])
+        for r in entity["relations"]:
+            add(r["label"], snap.nodes[r["id"]]["url"], f"{r['relation']} · {r['type']}")
+        for c in entity["chats"]:
+            for link in chat_open_links(c):
+                if link["kind"] == "web":
+                    add(chat_label(c), link["url"], "claude.ai conversation")
+    if chat:
+        for link in chat_open_links(chat):
+            if link["kind"] == "web":
+                add(chat_label(chat), link["url"], "this conversation on claude.ai")
+        for e in chat["entities"]:
+            add(e["label"], snap.nodes[e["id"]]["url"], e["type"])
+    return out

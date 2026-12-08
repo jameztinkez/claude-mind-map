@@ -23,6 +23,7 @@
     --gap: 6px;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; padding: 0; background: var(--bg); overflow: hidden; color: var(--ink);
                font-family: var(--font); font-stretch: condensed; text-transform: uppercase; letter-spacing: .04em; }
   #frame { position: relative; width: 100%; }
@@ -46,6 +47,28 @@
   .label { display: flex; align-items: center; padding: 0 10px; color: var(--c-orange); font-size: 24px;
            white-space: nowrap; letter-spacing: .08em; }
   .label.small { font-size: 13px; color: var(--ink-2); }
+  .label { overflow: hidden; min-width: 0; }
+  .bar.top { overflow: hidden; }
+
+  #table { position: absolute; left: calc(var(--rail) + 14px); right: 0; top: calc(var(--top) + 10px);
+           bottom: calc(var(--bottom) + 10px); overflow: auto; display: none; }
+  #table table { width: 100%; border-collapse: separate; border-spacing: 0 3px; font-size: 14px;
+                 text-transform: none; letter-spacing: .02em; }
+  #table th { position: sticky; top: 0; background: #000; color: var(--c-orange); text-align: left;
+              font-weight: 500; text-transform: uppercase; letter-spacing: .08em; padding: 4px 10px;
+              cursor: pointer; white-space: nowrap; border-bottom: 3px solid var(--c-orange); }
+  #table th.num, #table td.num { text-align: right; }
+  #table th .dir { color: var(--c-peach); }
+  #table td { padding: 5px 10px; color: var(--ink); background: #0d0a07; vertical-align: top; }
+  #table td:first-child { border-left: 6px solid var(--sw, #444); border-radius: 12px 0 0 12px; }
+  #table td:last-child { border-radius: 0 12px 12px 0; }
+  #table tbody tr { cursor: pointer; }
+  #table tbody tr:hover td { background: #241a10; }
+  #table tbody tr.sel td { background: var(--c-lilac); color: #000; }
+  #table tbody tr.sel a { color: #000; }
+  #table td.sum { color: var(--ink-2); max-width: 420px; }
+  #table a { color: var(--c-sky); text-decoration: none; word-break: break-all; }
+  #table a:hover { text-decoration: underline; }
 
   button.pill { border: 0; cursor: pointer; font: inherit; text-transform: inherit; letter-spacing: .08em;
                 font-size: 15px; color: #000; padding: 0 16px 0 18px; display: flex; align-items: flex-end;
@@ -53,7 +76,18 @@
   button.pill:hover { filter: brightness(1.15); }
   button.pill:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   button.pill.on { background: var(--c-orange); }
-  button.pill { white-space: nowrap; }
+  button.pill { white-space: nowrap; flex-shrink: 0; }
+  /* Narrow layouts: compact pills, drop the title, so every control stays on screen. */
+  @media (max-width: 900px) {
+    #title { display: none; }
+    .bar.top button.pill { min-width: 0; padding: 0 8px 4px 8px; font-size: 13px; }
+    .bar.top { gap: 4px; }
+  }
+  @media (max-width: 640px) {
+    :root { --rail: 72px; }
+    .block b { font-size: 16px; }
+    .bar.top button.pill { padding: 0 5px 4px 5px; font-size: 11px; letter-spacing: .04em; }
+  }
   button.pill.alt { background: var(--c-sky); }
   button.pill.warn { background: var(--c-red); }
   button.pill.nav { background: var(--c-tan); min-width: 40px; padding: 0 12px; font-size: 18px; line-height: 1;
@@ -93,8 +127,10 @@
     <button class="pill alt" id="bfit" title="Fit everything in view">Fit</button>
     <button class="pill on" id="bexit" title="Show every cluster again (Esc)" style="display:none">Exit cluster</button>
     <button class="pill warn" id="bclear" title="Clear the selection">Clear</button>
+    <button class="pill alt" id="bview" title="Switch between the map and the table">Table</button>
+    <button class="pill" id="bfull" title="Full screen (Esc to leave)">Full screen</button>
     <div class="seg grow"></div>
-    <div class="label">Mind map · network</div>
+    <div class="label" id="title">Mind map · network</div>
     <div class="seg cap" style="background: var(--c-lilac)"></div>
   </div>
   <div class="rail">
@@ -106,6 +142,7 @@
     <div class="block orange grow"></div>
   </div>
   <div id="graph"></div>
+  <div id="table"><table><thead></thead><tbody></tbody></table></div>
   <div id="empty">No data in range<br><span style="font-size:13px;color:var(--ink-2)">Record with the mind-map tools or widen the filters</span></div>
   <div class="elbow bl"></div>
   <div class="bar bottom">
@@ -133,7 +170,7 @@
   }
   // Every message carries the whole state, so Streamlit (which only sees the latest value) never misses one.
   function setValue(value) {
-    const v = Object.assign({ t: Date.now(), selected: state.selected, dims: mode }, value);
+    const v = Object.assign({ t: Date.now(), selected: state.selected, dims: mode, view: view }, value);
     send("streamlit:setComponentValue", { value: v, dataType: "json" });
   }
   function setHeight(h) { send("streamlit:setFrameHeight", { height: h }); }
@@ -148,6 +185,8 @@
   const frame = document.getElementById("frame");
   const el = document.getElementById("graph");
   let graph = null, mode = null, raw = null, dataKey = null, needFit = true;
+  let touched = false;   // has the user moved the view or picked something yet?
+  let view = "map", tableRows = [], tableKey = null, sortKey = "Mentions", sortDir = -1;
   let state = { labels: "top", selected: null, focus: null, height: 720 };
   let highlight = new Set();
   let topSet = new Set();
@@ -400,9 +439,7 @@
     document.getElementById("b3d").classList.toggle("on", dims === 3);
     document.getElementById("b2d").classList.toggle("on", dims === 2);
     document.getElementById("r-mode").textContent = dims + "D";
-    document.getElementById("status").textContent = dims === 3
-      ? "Drag to rotate · click to focus a cluster · ←/→ next cluster · ↑/↓ jump 10 · Esc shows all"
-      : "Drag to pan · click to focus a cluster · ←/→ next cluster · ↑/↓ jump 10 · Esc shows all";
+    if (view !== "table") document.getElementById("status").textContent = statusText();
     if (raw) {
       needFit = true;
       load(JSON.parse(raw), false);
@@ -447,30 +484,45 @@
     if (id && fly) flyTo(id);
   }
 
+  // How far the node's direct connections reach from it (3D or 2D distance), or 0 if it has none.
+  function reach(node) {
+    const byId = new Map(graph.graphData().nodes.map(n => [n.id, n]));
+    let r = 0;
+    neighbours(node.id).forEach(id => {
+      const o = byId.get(id);
+      if (!o || o === node || o.x === undefined) return;
+      r = Math.max(r, Math.hypot(o.x - node.x, o.y - node.y, mode === 3 ? (o.z || 0) - (node.z || 0) : 0));
+    });
+    return r;
+  }
+  // Frame the node in the middle with all of its connections on screen, plus a margin
+  // so part of their own connections show too. Isolated nodes get a readable close-up.
+  const MARGIN = 1.23;   // 1.45 framed a little too wide; 15% closer
   function flyTo(id) {
-    needFit = false;   // a pending automatic fit must not override (or fight) this camera move
+    needFit = false;
+    touched = true;   // a pending automatic fit must not override (or fight) this camera move
     const node = graph.graphData().nodes.find(n => n.id === id);
     if (!node || node.x === undefined) return;
+    const r = reach(node);
     if (mode === 2) {
-      // Zoom in so the node and its label fill a good part of the view; never zoom out.
+      const radius = Math.max(r * MARGIN, 40);
+      const k = Math.min(el.clientWidth, el.clientHeight) / 2 / radius;
       graph.centerAt(node.x, node.y, 800);
-      graph.zoom(Math.max(graph.zoom(), 6), 800);
+      graph.zoom(Math.min(Math.max(k, 0.3), 12), 800);
       return;
     }
-    // Close enough to read the label: a few node-widths away, and never further than we already are.
-    const cam = graph.camera().position;
+    const camera = graph.camera();
+    const half = Math.tan((camera.fov * Math.PI / 180) / 2);   // half the visible height per unit distance
+    const th = textHeight3(node);
+    const labelWidth = short(node.label).length * th * 0.62;
+    // Distance that fits a sphere of this radius in the narrower side of the view.
+    const fit = (radius) => radius / (half * Math.min(1, camera.aspect));
+    const dist = Math.max(fit(r * MARGIN), fit(labelWidth * 0.75), fit(radius3(node) + th) * 1.8, 25);
+    const cam = camera.position;
     const nz = node.z || 0;
     let dx = cam.x - node.x, dy = cam.y - node.y, dz = cam.z - nz;
-    const current = Math.hypot(dx, dy, dz) || 1;
-    // Near enough to read, far enough that the node and its whole label fit in the view.
-    const camera = graph.camera();
-    const span = 2 * Math.tan((camera.fov * Math.PI / 180) / 2);       // visible height per unit distance
-    const r = radius3(node), th = textHeight3(node);
-    const labelWidth = short(node.label).length * th * 0.62;
-    const fitWidth = (Math.max(labelWidth, r * 2) * 1.5) / (span * camera.aspect);
-    const fitHeight = ((r + th) * 2 * 1.8) / span;
-    const dist = Math.min(current, Math.max(fitWidth, fitHeight, 25));
-    dx /= current; dy /= current; dz /= current;   // keep the current viewing angle
+    const len = Math.hypot(dx, dy, dz) || 1;
+    dx /= len; dy /= len; dz /= len;   // keep the current viewing angle
     graph.cameraPosition({ x: node.x + dx * dist, y: node.y + dy * dist, z: nz + dz * dist },
                          { x: node.x, y: node.y, z: nz }, 900);
   }
@@ -479,11 +531,116 @@
     state.height = height;
     frame.style.height = height + "px";
     setHeight(height);
-    if (graph) graph.width(el.clientWidth).height(el.clientHeight);
+    if (graph) {
+      graph.width(el.clientWidth).height(el.clientHeight);
+      // Until the user has moved the view, keep everything fitted to the new size.
+      if (!touched && !needFit) setTimeout(() => graph.zoomToFit(400, 30, nodeShown), 50);
+    }
+  }
+
+  // ---- Table view -------------------------------------------------------------
+  const COLS = [["Label", "Label"], ["Type", "Type"], ["Mentions", "Mentions", "num"], ["Chats", "Chats", "num"],
+                ["URL", "Link"], ["Summary", "Summary", "sum"]];
+  const FAMILY_COLOR = {};
+  function renderTable() {
+    const thead = document.querySelector("#table thead"), tbody = document.querySelector("#table tbody");
+    thead.innerHTML = "<tr>" + COLS.map(([k, label, cls]) =>
+      `<th data-k="${k}" class="${cls || ""}">${esc(label)}` +
+      (k === sortKey ? ` <span class="dir">${sortDir > 0 ? "▲" : "▼"}</span>` : "") + "</th>").join("") + "</tr>";
+    const rows = tableRows.slice().sort((a, b) => {
+      const x = a[sortKey], y = b[sortKey];
+      const c = typeof x === "number" ? x - y : String(x).localeCompare(String(y), undefined, { sensitivity: "base" });
+      return c * sortDir;
+    });
+    tbody.innerHTML = rows.map(r => {
+      const url = safeUrl(r.URL);
+      return `<tr data-id="${esc(r.id)}" class="${r.id === state.selected ? "sel" : ""}">` +
+        `<td style="--sw:${esc(FAMILY_COLOR[r.id] || "#555")}">${esc(r.Label)}</td><td>${esc(r.Type)}</td>` +
+        `<td class="num">${r.Mentions}</td><td class="num">${r.Chats}</td>` +
+        `<td>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url.replace(/^https?:\/\//, ""))}</a>` : ""}</td>` +
+        `<td class="sum">${esc(r.Summary)}</td></tr>`;
+    }).join("") || `<tr><td colspan="6">No entities in the current view.</td></tr>`;
+  }
+  document.querySelector("#table thead").addEventListener("click", (e) => {
+    const th = e.target.closest("th");
+    if (!th) return;
+    const k = th.dataset.k;
+    if (k === sortKey) sortDir = -sortDir; else { sortKey = k; sortDir = (k === "Mentions" || k === "Chats") ? -1 : 1; }
+    renderTable();
+  });
+  document.querySelector("#table tbody").addEventListener("click", (e) => {
+    if (e.target.closest("a")) return;          // links open on their own
+    const tr = e.target.closest("tr[data-id]");
+    if (!tr) return;
+    select(tr.dataset.id, false);
+    renderTable();
+    setValue({ event: "select", selected: tr.dataset.id });
+  });
+
+  const MAP_ONLY = ["b3d", "b2d", "bfit", "bexit", "nprev10", "nprev", "nnext", "nnext10"];
+  function setView(v, notify) {
+    view = v === "table" ? "table" : "map";
+    const isTable = view === "table";
+    document.getElementById("table").style.display = isTable ? "block" : "none";
+    el.style.visibility = isTable ? "hidden" : "visible";
+    MAP_ONLY.forEach(id => { const b = document.getElementById(id); b.hidden = isTable; });
+    if (!isTable) updateCounts();
+    const bv = document.getElementById("bview");
+    bv.textContent = isTable ? "Map" : "Table";
+    bv.classList.toggle("on", isTable);
+    document.getElementById("title").textContent = isTable ? "Mind map · records" : "Mind map · network";
+    document.getElementById("status").textContent = isTable
+      ? "Click a row for details · click a heading to sort · links open in a new tab"
+      : statusText();
+    if (isTable) renderTable();
+    else if (state.selected) setTimeout(() => flyTo(state.selected), 50);
+    if (notify) setValue({ event: "view" });
+  }
+  function statusText() {
+    return (mode === 3 ? "Drag to rotate" : "Drag to pan") +
+      " · click to focus a cluster · ←/→ next cluster · ↑/↓ jump 10 · Esc shows all";
+  }
+
+  // ---- Full screen and sizing to the screen -----------------------------------
+  // The component lives in an iframe served from the same origin as the page, so it can size
+  // itself to the space left below it in the browser window, and put the page into full screen.
+  const host = (() => { try { return window.parent.document && window.frameElement ? window.parent : null; } catch (e) { return null; } })();
+  function autoHeight() {
+    if (!host) return null;
+    const top = window.frameElement.getBoundingClientRect().top + host.scrollY;
+    return Math.max(420, Math.floor(host.innerHeight - top - 14));
+  }
+  let fitTimer = null;
+  function refit() {
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(() => { const h = autoHeight(); if (h && h !== state.height) size(h); }, 120);
+  }
+  // Full screen hides Streamlit's header and sidebar and puts the browser into full screen.
+  // Where the browser won't (some embedded browsers ignore the request), the page still goes
+  // into the same focus layout inside the window.
+  function setFocusLayout(on) {
+    host.document.body.classList.toggle("mm-fs", on);
+    const b = document.getElementById("bfull");
+    b.textContent = on ? "Exit full screen" : "Full screen";
+    b.classList.toggle("on", on);
+    setTimeout(refit, 60); setTimeout(refit, 400);
+  }
+  function toggleFull() {
+    if (!host) return;
+    const d = host.document;
+    if (d.fullscreenElement) { d.exitFullscreen(); return; }
+    if (d.body.classList.contains("mm-fs")) { setFocusLayout(false); return; }
+    setFocusLayout(true);
+    try { d.documentElement.requestFullscreen().catch(() => {}); } catch (e) { /* focus layout only */ }
+  }
+  if (host) {
+    host.addEventListener("resize", refit);
+    // Leaving browser full screen (Esc, or the browser's own controls) leaves the focus layout too.
+    host.document.addEventListener("fullscreenchange", () => setFocusLayout(!!host.document.fullscreenElement));
   }
 
   // The user moving the view themselves also cancels the pending automatic fit.
-  ["pointerdown", "wheel"].forEach(t => el.addEventListener(t, () => { needFit = false; }, { passive: true }));
+  ["pointerdown", "wheel"].forEach(t => el.addEventListener(t, () => { needFit = false; touched = true; }, { passive: true }));
 
   // ---- Controls ------------------------------------------------------------
   document.getElementById("b3d").onclick = () => { if (mode !== 3) { create(3); setValue({ event: "dims", dims: 3 }); } };
@@ -491,10 +648,12 @@
   document.getElementById("bfit").onclick = () => graph && graph.zoomToFit(600, 30);
   document.getElementById("bclear").onclick = () => { select(null, false); exitCluster(true); setValue({ event: "select", selected: null }); };
   document.getElementById("bexit").onclick = () => exitCluster(true);
+  document.getElementById("bview").onclick = () => setView(view === "table" ? "map" : "table", true);
+  document.getElementById("bfull").onclick = toggleFull;
   const KEYS = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: 10, ArrowDown: -10 };
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { exitCluster(true); return; }
-    if (e.key in KEYS && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); goCluster(KEYS[e.key]); }
+    if (view === "map" && e.key in KEYS && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); goCluster(KEYS[e.key]); }
   });
   document.getElementById("nprev").onclick = () => goCluster(-1);
   document.getElementById("nnext").onclick = () => goCluster(1);
@@ -506,8 +665,12 @@
                      select: (id) => { select(id, true); setValue({ event: "select", selected: id }); } };
 
   function render(args) {
-    const height = args.height || 720;
+    const height = autoHeight() || args.height || 720;
     if (height !== state.height || !frame.style.height) size(height);
+    if (args.table_key !== tableKey) {
+      tableKey = args.table_key;
+      tableRows = JSON.parse(args.table || "[]");
+    }
     const dims = args.dims === 2 ? 2 : 3;
     if (dims !== mode) {
       raw = args.graph; dataKey = args.data_key;
@@ -522,6 +685,11 @@
       select(args.selected || null, !!args.selected);
       if (!args.selected && had) exitCluster(true);
     }
+    // Family colours for the table's row markers come from the graph's own nodes.
+    if (graph) graph.graphData().nodes.forEach(n => { FAMILY_COLOR[n.id] = n.color; });
+    const wantView = args.view === "table" ? "table" : "map";
+    if (wantView !== view || !render.done) { render.done = true; setView(wantView, false); }
+    else if (view === "table") renderTable();
     if (args.focus && args.focus !== state.focus) {
       state.focus = args.focus;
       setTimeout(() => flyTo(args.focus), 300);

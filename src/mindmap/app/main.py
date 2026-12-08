@@ -8,11 +8,6 @@ from __future__ import annotations
 import hashlib
 import html
 import json
-import os
-import re
-import shlex
-import subprocess
-import sys
 from pathlib import Path
 
 import streamlit as st
@@ -22,12 +17,11 @@ from mindmap import appctl
 from mindmap.config import db_path
 from mindmap.db import ForeignHostError, connect
 from mindmap.graphdata import (
-    FAMILIES, CHAT_COLOR, SOURCE_LABELS, Filters, build_graph, chat_detail, entity_detail,
-    entity_table, load_snapshot, options,
+    FAMILIES, CHAT_COLOR, SOURCE_LABELS, Filters, build_graph, chat_detail, chat_open_links, entity_detail,
+    entity_table, load_snapshot, options, references,
 )
 
 COMPONENT_DIR = Path(__file__).parent / "component"
-SESSION_ID_RE = re.compile(r"^[A-Za-z0-9\-]{8,64}$")
 
 st.set_page_config(page_title="Claude Mind Map", page_icon="🧠", layout="wide")
 graph_component = components.declare_component("mind_map_graph", path=str(COMPONENT_DIR))
@@ -86,6 +80,19 @@ st.markdown("""
   .panel-head { background: var(--c-tan); color: #000; padding: 2px 12px; border-radius: 999px 0 0 999px;
     text-transform: uppercase; letter-spacing: .1em; font-family: var(--console-font); text-align: right;
     margin-bottom: 8px; }
+  /* Full screen (toggled by the graph's Full screen button) */
+  .mm-fs header[data-testid="stHeader"] { display: none; }
+  .mm-fs section[data-testid="stSidebar"], .mm-fs [data-testid="stSidebarCollapsedControl"] { display: none; }
+  .mm-fs .block-container { padding-top: 0.6rem; }
+
+  /* Reference links in the info panel */
+  .refs { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 10px 0; }
+  .refs a { display: block; text-decoration: none; padding: 4px 10px; border-left: 6px solid var(--c-sky);
+            background: #0d0a07; border-radius: 0 12px 12px 0; color: var(--c-sky) !important; }
+  .refs a:hover { background: #1b2430; }
+  .refs a .t { display: block; text-transform: uppercase; letter-spacing: .05em; }
+  .refs a .n { display: block; color: var(--ink-2); font-size: .78rem; word-break: break-all; }
+  .refs a.desk { border-left-color: var(--c-orange); color: var(--c-orange) !important; }
   .offline { position: fixed; inset: 0; background: #000; z-index: 999999; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 12px; font-family: var(--console-font); text-transform: uppercase; }
   .offline .big { color: var(--c-orange); font-size: 42px; letter-spacing: .2em; }
@@ -116,6 +123,7 @@ ss.setdefault("selected", None)
 ss.setdefault("last_click", None)
 ss.setdefault("focus", None)
 ss.setdefault("dims", 3)
+ss.setdefault("view", "map")
 ss.setdefault("quitting", False)
 
 if ss.quitting:
@@ -166,7 +174,6 @@ with st.sidebar:
                            help="Off: entities discussed in the same chats are linked directly.")
     labels = st.radio("Labels", ["top", "all", "none"], horizontal=True,
                       format_func={"top": "Top 40", "all": "All", "none": "None"}.get)
-    height = st.slider("Height", 480, 1200, 720, step=40)
     if st.button("Reload data", width="stretch", key="reload"):
         st.rerun()
     if st.button("Quit", width="stretch", key="quit",
@@ -230,43 +237,35 @@ def legend_html() -> str:
 
 # ------------------------------------------------------------- detail panel
 
-def open_in_terminal(session_id: str, project: str | None) -> None:
-    if sys.platform != "darwin":
-        raise RuntimeError("Opening Terminal is only supported on macOS")
-    if not SESSION_ID_RE.match(session_id or ""):
-        raise ValueError("invalid session id")
-    cmd = f"claude --resume {session_id}"
-    if project and os.path.isdir(project):
-        cmd = f"cd {shlex.quote(project)} && {cmd}"
-    applescript_cmd = cmd.replace("\\", "\\\\").replace('"', '\\"')
-    subprocess.run(["osascript", "-e", f'tell application "Terminal" to do script "{applescript_cmd}"',
-                    "-e", 'tell application "Terminal" to activate'], check=True, timeout=15,
-                   capture_output=True)
+def link_list(links: list[dict]) -> str:
+    """Clickable links as console rows. URLs are https:// or claude:// (built here, never stored)."""
+    rows = []
+    for link in links:
+        url = link["url"]
+        if not url.startswith(("https://", "http://", "claude://")):
+            continue
+        desk = url.startswith("claude://")
+        target = "" if desk else ' target="_blank" rel="noopener noreferrer"'
+        note = link.get("note") or ("Claude Desktop" if desk else url.split("://", 1)[1])
+        rows.append(f'<a class="{"desk" if desk else ""}" href="{html.escape(url, quote=True)}"{target}>'
+                    f'<span class="t">{html.escape(link["label"])}</span>'
+                    f'<span class="n">{html.escape(note)}</span></a>')
+    return '<div class="refs">' + "".join(rows) + "</div>"
 
 
-def resume_command(chat: dict) -> str | None:
-    sid = chat.get("session_id")
-    if not sid or not SESSION_ID_RE.match(sid):
-        return None
-    project = chat.get("project")
-    return f"cd {shlex.quote(project)} && claude --resume {sid}" if project else f"claude --resume {sid}"
-
-
-def chat_links(chat: dict, key: str) -> None:
-    if chat.get("url"):
-        st.link_button("Open conversation ↗", chat["url"], width="stretch")
-    cmd = resume_command(chat)
-    if cmd:
-        st.code(cmd, language="bash")
-        if sys.platform == "darwin" and st.button("Resume in Terminal", key=f"term-{key}",
-                                                  width="stretch"):
-            try:
-                open_in_terminal(chat["session_id"], chat.get("project"))
-                st.toast("Opened in Terminal")
-            except Exception as e:  # noqa: BLE001 - show any failure to the user
-                st.error(f"Could not open Terminal: {e}")
-    if not chat.get("url") and not cmd:
+def chat_links(chat: dict) -> None:
+    links = chat_open_links(chat)
+    if links:
+        st.markdown(link_list([{**l, "note": "Claude Desktop" if l["kind"] == "desktop" else "claude.ai website"}
+                               for l in links]), unsafe_allow_html=True)
+    else:
         st.caption("No link yet. It appears once the claude.ai export is imported.")
+
+
+def show_references(refs: list[dict]) -> None:
+    if refs:
+        st.markdown(f"**Links** ({len(refs)})")
+        st.markdown(link_list(refs), unsafe_allow_html=True)
 
 
 def show_entity(node_id: int) -> None:
@@ -281,8 +280,7 @@ def show_entity(node_id: int) -> None:
     st.subheader(d["label"], anchor=False)
     if d["summary"]:
         st.write(d["summary"])
-    if d["url"]:
-        st.link_button("Open link ↗", d["url"], width="stretch")
+    show_references(references(snap, entity=d))
     if d["aliases"]:
         st.caption("Also known as: " + ", ".join(d["aliases"]))
     st.caption(f"{plural(d['mentions'], 'mention')} in {plural(len(d['chats']), 'chat')}")
@@ -304,7 +302,7 @@ def show_entity(node_id: int) -> None:
                 st.write(c["summary"])
             st.caption(f"Updated {c['updated_at'][:10]} · {plural(c['mentions'], 'mention')}"
                        + (f" · {', '.join(c['models'])}" if c.get("models") else ""))
-            chat_links(c, c["id"])
+            chat_links(c)
             if st.button("Show this chat", key=f"chat-{c['id']}", width="stretch"):
                 select(f"c:{c['id']}")
                 st.rerun()
@@ -325,7 +323,8 @@ def show_chat(chat_id: str) -> None:
     if c.get("models"):
         meta.append(", ".join(c["models"]))
     st.caption(" · ".join(meta))
-    chat_links(c, c["id"])
+    chat_links(c)
+    show_references(references(snap, chat=c))
     st.markdown("**Discussed**")
     for e in c["entities"]:
         if st.button(f"{e['label']} ({e['type']})", key=f"ent-{e['id']}", width="stretch"):
@@ -348,10 +347,12 @@ graph_col, detail_col = st.columns([3, 1], gap="medium")
 
 with graph_col:
     payload = json.dumps(graph, separators=(",", ":"), sort_keys=True)
+    table = json.dumps(entity_table(snap, graph), separators=(",", ":"))
     clicked = graph_component(
         graph=payload,
         data_key=hashlib.sha1(payload.encode()).hexdigest(),
-        dims=ss.dims, labels=labels, height=height,
+        table=table, table_key=hashlib.sha1(table.encode()).hexdigest(), view=ss.view,
+        dims=ss.dims, labels=labels, height=720,
         selected=ss.selected, focus=ss.focus,
         key="graph", default=None,
     )
@@ -360,6 +361,8 @@ with graph_col:
         # Each value carries the graph's whole state (selection and view), not just the latest event.
         if clicked.get("dims") in (2, 3):
             ss.dims = clicked["dims"]                 # the graph has already switched
+        if clicked.get("view") in ("map", "table"):
+            ss.view = clicked["view"]
         if clicked.get("selected") != ss.selected:
             select(clicked.get("selected"), focus=False)
             st.rerun()
@@ -372,13 +375,5 @@ with detail_col:
         show_chat(sel[2:])
     else:
         st.markdown('<div class="panel-head">Details</div>', unsafe_allow_html=True)
-        st.caption("Click a node to see its conversations, links and relationships. "
-                   "⌘/Ctrl-click a node to open its link directly.")
-
-with st.expander("Table view", expanded=False):
-    rows = entity_table(snap, graph)
-    if rows:
-        st.dataframe(rows, width="stretch", hide_index=True,
-                     column_config={"URL": st.column_config.LinkColumn("URL")})
-    else:
-        st.caption("No entities in the current view.")
+        st.caption("Click a node, or a row in the table, to see its links, relationships and "
+                   "conversations. ⌘/Ctrl-click a node to open its link directly.")

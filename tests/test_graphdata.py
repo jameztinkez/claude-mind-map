@@ -102,3 +102,39 @@ def test_options_and_table(snap):
     assert o.projects == ["/w/payments"]
     rows = entity_table(snap, build_graph(snap, Filters()))
     assert rows[0]["Label"] == "Rate Limiting" and rows[0]["Family"] == "Topics & decisions"
+
+
+def test_chat_open_links():
+    from mindmap.graphdata import chat_open_links
+    u = "0f0f0f0f-1111-2222-3333-444444444444"
+    assert chat_open_links({"source": "claude-code", "session_id": u}) == [
+        {"label": "Open in Claude Desktop", "url": f"claude://resume?session={u}", "kind": "desktop"}]
+    links = chat_open_links({"source": "claude-ai", "url": f"https://claude.ai/chat/{u}"})
+    assert [l["url"] for l in links] == [f"claude://claude.ai/chat/{u}", f"https://claude.ai/chat/{u}"]
+    links = chat_open_links({"source": "claude-ai", "url": "https://claude.ai/code/session_016zfw7QEG195fw3JjosEL15"})
+    assert links[0]["url"] == "claude://claude.ai/code/session_016zfw7QEG195fw3JjosEL15"
+    # Nothing to open: a Desktop chat without a link, or a session id that isn't a UUID.
+    assert chat_open_links({"source": "claude-desktop"}) == []
+    assert chat_open_links({"source": "claude-code", "session_id": "x; rm -rf /"}) == []
+
+
+def test_references_collects_neighbour_and_chat_links(snap, repo):
+    from mindmap.graphdata import references
+    u = "0f0f0f0f-1111-2222-3333-444444444444"
+    repo.ensure_chat(f"ai:{u}", "claude-ai", url=f"https://claude.ai/chat/{u}", title="Web chat")
+    repo.record(f"ai:{u}", [{"label": "Rate Limiting", "type": "topic"}])
+    s = load_snapshot(repo.conn)
+    rid = s.primary(repo.find_node("Rate Limiting")["id"])
+    refs = references(s, entity=entity_detail(s, rid))
+    urls = [r["url"] for r in refs]
+    assert "https://acme.atlassian.net/browse/PROJ-77" in urls          # a related entity's link
+    assert f"https://claude.ai/chat/{u}" in urls                          # a conversation's web page
+    assert len(urls) == len(set(urls))
+    chat_refs = references(s, chat=chat_detail(s, CC))
+    assert [r["url"] for r in chat_refs] == ["https://acme.atlassian.net/browse/PROJ-77"]
+
+
+def test_entity_table_has_node_ids(snap):
+    g = build_graph(snap, Filters())
+    rows = entity_table(snap, g)
+    assert all(r["id"].startswith("n:") for r in rows)
