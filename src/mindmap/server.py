@@ -10,6 +10,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
+from . import importer
 from .repo import CHAT_ID_RE, Repo, chat_id_from_url
 from .session import current_session, default_source
 
@@ -190,6 +191,76 @@ def status() -> dict:
         "chat_id": session.chat_id if session else None,
         **repo().stats(),
     }
+
+
+def _since(value: str | None):
+    if not value:
+        return None
+    from datetime import datetime, timezone
+    try:
+        return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise ValueError("since must be a date like 2026-11-01") from None
+
+
+@server.tool()
+@serialised
+def import_claude_code(since: str | None = None) -> dict:
+    """Backfill: queue past Claude Code sessions (from ~/.claude/projects) for keyword extraction.
+
+    Creates chat records with their real titles, dates, models and resume commands.
+    Sessions already recorded live, very short ones and the current session are
+    skipped. `since` is an optional date (YYYY-MM-DD). Then work through the
+    queue with `next_import`.
+    """
+    session = current_session()
+    report = importer.import_claude_code(repo(), since=_since(since),
+                                         exclude_session=session.session_id if session else None)
+    return {"report": report, "queue": importer.queue_status(repo())}
+
+
+@server.tool()
+@serialised
+def import_claude_ai(export_path: str, since: str | None = None) -> dict:
+    """Backfill: import the claude.ai data export (the .zip, or its conversations.json).
+
+    Links unrecorded Desktop chats to their claude.ai URLs, creates chats for the
+    rest with their links, and queues them for keyword extraction. `since` is an
+    optional date (YYYY-MM-DD). Then work through the queue with `next_import`.
+    """
+    report = importer.import_claude_ai(repo(), importer.Path(export_path), since=_since(since))
+    return {"report": report, "queue": importer.queue_status(repo())}
+
+
+@server.tool()
+@serialised
+def next_import(limit: int = 3) -> dict:
+    """Get the next queued past conversations to record, each with a digest of its text.
+
+    For each one: read the digest, `record` its entities and relationships with
+    `chat_id` set to the item's chat_id (don't pass `model`), call `summarise_chat`
+    with the same chat_id, then `finish_import`. Secret-looking strings in digests
+    are already redacted; never record them anyway.
+    """
+    items = importer.next_items(repo(), limit)
+    pending = repo().conn.execute("SELECT COUNT(*) FROM import_queue WHERE status = 'pending'").fetchone()[0]
+    return {"items": items, "pending_after_these": max(0, pending - sum(1 for i in items if "digest" in i))}
+
+
+@server.tool()
+@serialised
+def finish_import(chat_id: str, skipped: bool = False) -> dict:
+    """Mark a queued conversation as recorded (or skipped, if it had nothing worth recording)."""
+    if not importer.finish(repo(), chat_id, "skipped" if skipped else "done"):
+        raise ValueError("that chat_id is not in the import queue")
+    return {"chat_id": chat_id, "status": "skipped" if skipped else "done", "queue": importer.queue_status(repo())}
+
+
+@server.tool()
+@serialised
+def import_status() -> dict:
+    """Show how many past conversations are queued, done and skipped, by source."""
+    return importer.queue_status(repo())
 
 
 def main() -> None:

@@ -9,7 +9,8 @@ See [DESIGN.md](DESIGN.md) for the full design.
 - **Phase 1** (done): storage, secret guard and the MCP server.
 - **Phase 2** (done): the Claude Code plugin, with the skill, the `/mind-map:record` command and session hooks.
 - **Phase 3** (done): the Streamlit 3D mind map.
-- Still to come: importers, alias merging and tuning for Claude Desktop chat.
+- **Phase 4** (done): backfill from past Claude Code sessions and the claude.ai export.
+- Still to come: alias merging in the app and tuning for Claude Desktop chat.
 
 ## Install the plugin
 
@@ -61,6 +62,26 @@ Or run `/mind-map:open` in Claude Code. It serves on http://localhost:8501, boun
 - **Filters:** source, type, project, model, date range and minimum mentions. You can also search, hide chats (entities discussed together are then linked directly) and switch to a table view.
 - **Works offline:** the graph library is bundled locally in `src/mindmap/app/component/vendor.js`. To rebuild it, run `npm install && npm run build` in `tools/vendor`.
 
+## Backfilling past conversations
+
+In Claude Code, run:
+
+```text
+/mind-map:backfill                      # past Claude Code sessions, 10 at a time
+/mind-map:backfill ~/Downloads/data-2026-12-08.zip 20   # a claude.ai export, 20 at a time
+```
+
+1. **Queue:** the import tool creates chat records with each conversation's real title, dates, models and link: a `claude --resume` command for Claude Code sessions, or a `claude.ai/chat/<uuid>` URL for exported chats. It queues them for Claude.
+   - It skips sessions that were already recorded live, very short ones and the current session.
+2. **Record:** Claude reads one digest at a time and records entities, relationships and a summary into that chat, just as it would live. Each digest is the conversation's text, trimmed to about 12k characters (the start and end are kept). Anything that looks like a secret is redacted first. Claude marks trivial chats as skipped.
+3. **Run it again** to continue. The queue remembers what's done.
+
+**Desktop chats get linked too:** importing a claude.ai export also links Desktop chats that were recorded live without a link. It matches them to their export conversation by time, using the titles to break ties, and gives them a `claude.ai/chat/...` URL.
+
+**Getting the export:** on claude.ai, go to Settings → Privacy → Export data. You'll get a download link by email. Pass the `.zip` as it is, or the `conversations.json` inside it.
+
+**Privacy:** the queue stores only a reference to the source file, never transcript text. Digests are built on demand and are never saved.
+
 ## Claude Desktop chat
 
 Claude Code plugins don't load in Claude Desktop's Chat tab. To use the mind map there, register the same server in `~/Library/Application Support/Claude/claude_desktop_config.json`, then fully quit and reopen Claude:
@@ -83,7 +104,10 @@ Claude Code plugins don't load in Claude Desktop's Chat tab. To use the mind map
 - **Use absolute paths.** The desktop app starts servers with a minimal PATH.
 - **How chats are tracked:** each Chat conversation gets a `desk:` chat id on its first `record` call, and Claude passes it back on later calls.
 - **Links come later:** those chats stay unresolved, with no link, until the claude.ai export importer (phase 4) matches them to their `claude.ai/chat/...` URLs.
-- **No automatic reminder:** Chat has no hooks, so Claude relies on the server's instructions. For better recording, you can upload `skills/mind-map` as a custom skill in Claude's settings.
+- **No automatic reminder:** Chat has no hooks, so Claude relies on the server's instructions. For better recording, upload the skill as a custom skill in Claude's settings (Capabilities → Skills). Build the zip with:
+  ```bash
+  cd skills && zip -r ../dist/mind-map-skill.zip mind-map
+  ```
 
 ## Development
 

@@ -7,7 +7,7 @@ import platform
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -89,6 +89,20 @@ CREATE TABLE IF NOT EXISTS sessions (
     end_reason      TEXT
 );
 
+-- Conversations waiting for Claude to extract keywords (backfill). Holds only
+-- a reference to the source (transcript file or export + conversation id),
+-- never transcript text: the digest is built on demand.
+CREATE TABLE IF NOT EXISTS import_queue (
+    chat_id      TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    source_kind  TEXT NOT NULL,            -- claude-code-transcript | claude-ai-export
+    source_path  TEXT NOT NULL,
+    source_ref   TEXT,                     -- conversation uuid inside an export
+    status       TEXT NOT NULL DEFAULT 'pending',  -- pending | done | skipped
+    queued_at    TEXT NOT NULL,
+    finished_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS import_queue_status ON import_queue(status);
+
 -- Counts of writes the secret guard rejected. Never stores the rejected value.
 CREATE TABLE IF NOT EXISTS guard_log (
     id          INTEGER PRIMARY KEY,
@@ -133,6 +147,20 @@ def check_host(path: Path) -> None:
         os.chmod(marker, 0o600)
 
 
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring older databases up to SCHEMA_VERSION (additive changes only)."""
+    if "imported" not in _columns(conn, "chats"):
+        # 1 = created by an importer: its timestamps and models come from the
+        # source, so later tool calls don't overwrite them with "now".
+        conn.execute("ALTER TABLE chats ADD COLUMN imported INTEGER NOT NULL DEFAULT 0")
+    conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version' AND CAST(value AS INTEGER) < ?",
+                 (str(SCHEMA_VERSION), SCHEMA_VERSION))
+
+
 def connect(path: Path) -> sqlite3.Connection:
     """Open (creating if needed) the database with WAL and foreign keys on."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,6 +184,7 @@ def connect(path: Path) -> sqlite3.Connection:
         "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
         (str(SCHEMA_VERSION),),
     )
+    _migrate(conn)
     for f in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
         try:
             if f.exists() and f.stat().st_mode & 0o077:

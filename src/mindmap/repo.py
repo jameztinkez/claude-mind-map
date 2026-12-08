@@ -101,8 +101,17 @@ class Repo:
         resume_cmd: str | None = None,
         resolved: bool = True,
         rejected: list[dict] | None = None,
+        started_at: str | None = None,
+        updated_at: str | None = None,
+        models: list[str] | None = None,
+        imported: bool = False,
     ) -> None:
-        """Create the chat if new; otherwise refresh it. Text fields are guarded."""
+        """Create the chat if new; otherwise refresh it. Text fields are guarded.
+
+        Importers pass ``imported=True`` with the source's own timestamps and
+        models. For an imported chat, live calls never move ``updated_at`` or
+        add the calling model (it is not the model that had the conversation).
+        """
         if not CHAT_ID_RE.match(chat_id):
             raise ValueError("invalid chat id")
         if source not in SOURCES:
@@ -110,27 +119,41 @@ class Repo:
         title = self._guarded(guard.clean_title, title, "chat.title", chat_id, rejected)
         model = self._guarded(guard.clean_model, model, "chat.model", chat_id, rejected)
         url = self._guarded(guard.clean_url, url, "chat.url", chat_id, rejected)
+        clean_models = [m for m in (self._guarded(guard.clean_model, m, "chat.models", chat_id, rejected)
+                                    for m in (models or [])) if m]
         ts = now()
-        row = self.conn.execute("SELECT models FROM chats WHERE id = ?", (chat_id,)).fetchone()
+        row = self.conn.execute("SELECT models, imported FROM chats WHERE id = ?", (chat_id,)).fetchone()
         if row is None:
+            initial = list(dict.fromkeys(clean_models + ([model] if model else [])))
             self.conn.execute(
                 """INSERT INTO chats(id, source, session_id, title, url, resume_cmd, project,
-                                     models, resolved, started_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                     models, resolved, started_at, updated_at, imported)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (chat_id, source, session_id, title, url, resume_cmd, project,
-                 json.dumps([model] if model else []), int(resolved), ts, ts),
+                 json.dumps(initial), int(resolved or bool(url)), started_at or ts,
+                 updated_at or started_at or ts, int(imported)),
             )
             return
-        models = json.loads(row["models"] or "[]")
-        if model and model not in models:
-            models.append(model)
+        models_now = json.loads(row["models"] or "[]")
+        frozen = bool(row["imported"]) and not imported
+        for m in clean_models + ([model] if model and not frozen else []):
+            if m not in models_now:
+                models_now.append(m)
+        new_updated = None
+        if imported:
+            new_updated = updated_at
+        elif not frozen:
+            new_updated = ts
         self.conn.execute(
-            """UPDATE chats SET updated_at = ?, models = ?,
+            """UPDATE chats SET updated_at = COALESCE(?, updated_at), models = ?,
+                   started_at = COALESCE(?, started_at),
                    title = COALESCE(?, title), url = COALESCE(?, url),
                    resolved = CASE WHEN ? IS NOT NULL THEN 1 ELSE resolved END,
-                   resume_cmd = COALESCE(?, resume_cmd), project = COALESCE(?, project)
+                   resume_cmd = COALESCE(?, resume_cmd), project = COALESCE(?, project),
+                   session_id = COALESCE(session_id, ?)
                WHERE id = ?""",
-            (ts, json.dumps(models), title, url, url, resume_cmd, project, chat_id),
+            (new_updated, json.dumps(models_now), started_at if imported else None, title, url, url,
+             resume_cmd, project, session_id, chat_id),
         )
 
     def set_chat_summary(self, chat_id: str, summary: str, title: str | None = None) -> RecordResult:
@@ -139,7 +162,8 @@ class Repo:
         clean_title = self._guarded(guard.clean_title, title, "title", chat_id, result.rejected)
         with self.tx():
             self.conn.execute(
-                "UPDATE chats SET summary = COALESCE(?, summary), title = COALESCE(?, title), updated_at = ? WHERE id = ?",
+                """UPDATE chats SET summary = COALESCE(?, summary), title = COALESCE(?, title),
+                       updated_at = CASE WHEN imported = 1 THEN updated_at ELSE ? END WHERE id = ?""",
                 (clean_summary, clean_title, now(), chat_id),
             )
         return result
@@ -293,7 +317,7 @@ class Repo:
                     weight = 1.0
                 self._edge(chat_id, ends[0], ends[1], relation, weight)
                 result.relations += 1
-            self.conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now(), chat_id))
+            self.conn.execute("UPDATE chats SET updated_at = ? WHERE id = ? AND imported = 0", (now(), chat_id))
         # Dedupe created/reused lists while keeping order.
         result.created = list(dict.fromkeys(result.created))
         result.reused = [r for r in dict.fromkeys(result.reused) if r not in result.created]
@@ -450,5 +474,7 @@ def _chat_dict(row: sqlite3.Row) -> dict:
         "chat_id": row["id"], "source": row["source"], "title": row["title"], "summary": row["summary"],
         "url": row["url"], "resume_cmd": row["resume_cmd"], "project": row["project"],
         "models": json.loads(row["models"] or "[]"), "started_at": row["started_at"],
-        "resolved": bool(row["resolved"]),
+        "updated_at": row["updated_at"], "resolved": bool(row["resolved"]),
+        "imported": bool(row["imported"]) if "imported" in row.keys() else False,
+        "session_id": row["session_id"],
     }

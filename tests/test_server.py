@@ -30,7 +30,8 @@ def call(name, **args):
 
 def test_tools_listed():
     names = {t.name for t in asyncio.run(srv.server.list_tools())}
-    assert names == {"record", "search", "related", "summarise_chat", "status"}
+    assert names == {"record", "search", "related", "summarise_chat", "status", "import_claude_code",
+                     "import_claude_ai", "next_import", "finish_import", "import_status"}
 
 
 def test_claude_code_session_from_env(server_repo, monkeypatch):
