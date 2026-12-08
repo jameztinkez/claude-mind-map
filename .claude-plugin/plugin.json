@@ -1,0 +1,15 @@
+{
+  "name": "mind-map",
+  "version": "0.2.0",
+  "description": "Local knowledge graph of your work with Claude. Claude records topics, tickets, repos, decisions and their relationships as you work; a local app shows them as a 3D mind map.",
+  "author": {
+    "name": "James Walsh"
+  },
+  "keywords": ["knowledge-graph", "memory", "mind-map", "mcp"],
+  "mcpServers": {
+    "mind-map": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/launch.py", "mcp"]
+    }
+  }
+}

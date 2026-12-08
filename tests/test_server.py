@@ -47,11 +47,12 @@ def test_claude_code_session_from_env(server_repo, monkeypatch):
 
 
 def test_session_file_overrides_env(server_repo, monkeypatch, tmp_path):
-    import os
+    import mindmap.session as session
+    monkeypatch.setattr(session, "find_claude_pid", lambda: 4242)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
     new_sid = "ffffffff-1111-2222-3333-444444444444"
     (tmp_path / "sessions").mkdir()
-    (tmp_path / "sessions" / f"{os.getppid()}.json").write_text(
+    (tmp_path / "sessions" / "4242.json").write_text(
         json.dumps({"session_id": new_sid, "cwd": "/other"}))
     out = call("record", entities=[{"label": "X", "type": "topic"}])
     assert out["chat_id"] == f"cc:{new_sid}"

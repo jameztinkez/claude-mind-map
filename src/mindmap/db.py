@@ -77,6 +77,17 @@ CREATE TABLE IF NOT EXISTS edge_chats (
     PRIMARY KEY (edge_id, chat_id)
 );
 
+-- Every Claude Code session seen by the hooks, recorded or not (used by the
+-- importer to find sessions that were never recorded).
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id      TEXT PRIMARY KEY,
+    cwd             TEXT,
+    transcript_path TEXT,
+    started_at      TEXT NOT NULL,
+    ended_at        TEXT,
+    end_reason      TEXT
+);
+
 -- Counts of writes the secret guard rejected. Never stores the rejected value.
 CREATE TABLE IF NOT EXISTS guard_log (
     id          INTEGER PRIMARY KEY,
@@ -95,7 +106,10 @@ def connect(path: Path) -> sqlite3.Connection:
         os.chmod(path.parent, 0o700)
     except OSError:
         pass
-    new = not path.exists()
+    # Create the file owner-only before SQLite opens it: the -wal and -shm
+    # files inherit the database file's permissions.
+    if not path.exists():
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
     # The MCP server runs sync tools on worker threads; callers serialise access.
     conn = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -107,9 +121,10 @@ def connect(path: Path) -> sqlite3.Connection:
         "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
         (str(SCHEMA_VERSION),),
     )
-    if new:
+    for f in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
         try:
-            os.chmod(path, 0o600)
+            if f.exists() and f.stat().st_mode & 0o077:
+                os.chmod(f, 0o600)
         except OSError:
             pass
     return conn

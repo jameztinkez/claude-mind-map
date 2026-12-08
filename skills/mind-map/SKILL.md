@@ -1,0 +1,86 @@
+---
+name: mind-map
+description: Record and recall the user's work in their local mind map (knowledge graph). Use throughout any conversation in which tickets, topics, repositories, PRs, services, decisions or bugs come up, so they are recorded with the mind-map `record` tool; and whenever the user asks about past work ("what did we do on PROJ-123?", "have we looked at this before?", "which chats touched the billing service?"), use `related` and `search`.
+---
+
+# Mind map
+
+The user keeps a local knowledge graph of their work with Claude. You decide
+what goes in it, from the conversation's context. The graph is only as good as
+what you record, so record as you go rather than only at the end.
+
+Tools (from the `mind-map` MCP server): `record`, `search`, `related`,
+`summarise_chat`, `status`.
+
+## When to record
+
+Call `record` when something worth finding again comes up, such as:
+
+- a ticket or reference (JIRA key, GitHub issue or PR, incident number, ADR);
+- a repository, service, library, document or dataset that is being worked on;
+- a decision that was made, a bug that was found or fixed, or a design that was settled;
+- the main topics of the conversation.
+
+Several small calls through a conversation are better than one at the end.
+Skip throwaway details: individual files that were opened, shell commands,
+generic words such as "code" or "fix".
+
+## Choosing labels
+
+- Use the canonical name: `PROJ-123`, not "the ticket". Use `payments-service`, not "the payments thing".
+- Topics: two to four words in title case, such as `OAuth Login` or `Invoice Export`.
+- **Search first.** Before creating a label you have not used in this conversation,
+  call `search`. Reuse the existing label exactly, even if you would have worded it
+  differently. Check the `similar` list too.
+- The user merges duplicates in the app. Avoid near-duplicates, but don't worry
+  about the odd one.
+
+## Choosing types
+
+You choose the type. Keep the set small and consistent, because each type gets
+its own colour. Prefer these:
+
+`topic`, `jira`, `issue`, `pr`, `repo`, `service`, `library`, `doc`, `decision`,
+`bug`, `incident`, `person`, `team`, `commit`, `environment`
+
+Create a new type only when none of these fit. Use `search` with a `type` to see
+what already exists.
+
+## URLs
+
+Add a `url` whenever you know the real link: a JIRA browse URL from the JIRA
+tools, a PR URL from `gh`, a Confluence or docs page. Don't guess URL patterns
+you haven't seen in this conversation. Links must be plain `http(s)`.
+
+## Relationships
+
+Add `relations` when the conversation makes the connection clear. Use short verb
+phrases from the source's point of view:
+
+`implements`, `fixes`, `blocks`, `depends on`, `part of`, `relates to`,
+`replaces`, `decided for`, `caused by`, `documents`, `owned by`
+
+Use a `weight` above 1 (up to 10) for strong, central links.
+
+## Conversation details
+
+- Pass `model` (your model id) on your first `record` call.
+- Pass a short `chat_title` once the conversation's purpose is clear.
+- Near the end, or once the outcome is clear, call `summarise_chat` with one or two
+  sentences on what was done or decided.
+- In Claude Code the conversation is detected for you. Anywhere else, the first
+  call returns a `chat_id`: pass it on every later call.
+
+## Recalling past work
+
+When the user asks about earlier work, call `related` with the entity's label.
+It returns linked entities, past conversations (with a `url` or a `resume_cmd`
+to reopen them) and entities often discussed alongside it. Use `search` when you
+don't know the exact label.
+
+## Never record secrets
+
+Never put tokens, API keys, passwords, connection strings, signed URLs or
+personal credentials in any label, summary, title or URL. The server rejects
+them and reports what it rejected. If that happens, rephrase without the secret.
+Don't retry the same value.

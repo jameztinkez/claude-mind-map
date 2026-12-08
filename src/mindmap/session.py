@@ -1,8 +1,8 @@
 """Work out which conversation the MCP server is serving.
 
-Claude Code: the session id comes from a per-process file written by the
-SessionStart hook (phase 2; it tracks /clear and /resume), falling back to the
-CLAUDE_CODE_SESSION_ID environment variable inherited at spawn.
+Claude Code: the session id comes from ``sessions/<claude pid>.json``, written
+by the SessionStart hook (so it follows /clear and /resume), falling back to
+the CLAUDE_CODE_SESSION_ID environment variable inherited at spawn.
 
 Anything else (e.g. Claude Desktop chat): there is no session id, so Claude
 passes back the ``chat_id`` returned by its first call.
@@ -17,6 +17,7 @@ import shlex
 from dataclasses import dataclass
 
 from .config import home_dir
+from .procs import find_claude_pid
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9\-]{8,64}$")
 
@@ -36,8 +37,15 @@ class SessionInfo:
         return f"cd {shlex.quote(self.project)} && {cmd}" if self.project else cmd
 
 
+def session_file(claude_pid: int):
+    return home_dir() / "sessions" / f"{claude_pid}.json"
+
+
 def _from_hook_file() -> SessionInfo | None:
-    path = home_dir() / "sessions" / f"{os.getppid()}.json"
+    claude_pid = find_claude_pid()
+    if claude_pid is None:
+        return None
+    path = session_file(claude_pid)
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):

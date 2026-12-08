@@ -142,5 +142,7 @@ def test_invalid_chat_ids(repo):
 
 
 def test_db_file_permissions(repo):
-    assert oct(repo.path.stat().st_mode & 0o777) == "0o600"
+    for suffix in ("", "-wal", "-shm"):
+        f = repo.path.with_name(repo.path.name + suffix)
+        assert oct(f.stat().st_mode & 0o777) == "0o600", suffix
     assert oct(repo.path.parent.stat().st_mode & 0o777) == "0o700"

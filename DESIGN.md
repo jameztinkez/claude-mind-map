@@ -16,7 +16,7 @@ A local-only knowledge graph of work done with Claude. Claude records the keywor
 |---|---|
 | **MCP server** (`mind-map`, stdio, Python) | Tools Claude calls during a conversation, for writing and querying. The same server is registered in Claude Code and in Claude Desktop chat. |
 | **Skill** | Tells Claude when and how to record: what makes a good keyword, how to pick types, linking and URLs, and the secrets rule. |
-| **Hooks** | A `SessionEnd` hook marks the session closed and stores metadata: project, models, timestamps, transcript path. |
+| **Hooks** | `SessionStart` maps the Claude Code process to its session id (so the MCP server can find it, even after `/clear`), logs the session and adds a short reminder to Claude's context. `SessionEnd` marks the session and its chat as ended. All sessions are kept in a `sessions` table, so the importer can find ones that were never recorded. |
 | **Importers** | Backfill from `~/.claude/projects/**/*.jsonl` and from the claude.ai data export. Claude extracts keywords for each conversation, headless via `claude -p`. |
 | **Streamlit app** | 3D or 2D graph, filters, search, a detail panel, alias management. |
 
@@ -89,8 +89,8 @@ Rejected writes are dropped and counted, never stored.
 ## Build phases
 
 1. ✅ **Core**: schema, repository layer, secret guard, and the MCP server with `record` and `search`. Verify the session ID is available.
-2. **Skill and hook**: packaged as a plugin; try it out in real Claude Code sessions.
+2. ✅ **Skill and hook**: packaged as a plugin; try it out in real Claude Code sessions.
 3. **Streamlit app**: 3D graph, colours, click-through, filters.
 4. **Importers**: backfill Claude Code transcripts, the claude.ai export, and reconciliation.
 5. **Aliases and similarity**: the merge UI and chat↔chat similarity.
-6. **Claude Desktop chat**: register the MCP server there and tune the skill for chat use.
+6. 🟡 **Claude Desktop chat** (server registered; skill tuning still to do): register the MCP server there and tune the skill for chat use.

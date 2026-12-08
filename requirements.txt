@@ -1,0 +1,3 @@
+# Runtime dependencies for the plugin's virtualenv. Keep in sync with pyproject.toml.
+mcp>=2.3,<3
+pydantic>=2

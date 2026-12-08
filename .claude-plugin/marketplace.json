@@ -1,0 +1,14 @@
+{
+  "name": "claude-mind-map",
+  "description": "Claude Mind Map: a local knowledge graph of your work with Claude.",
+  "owner": {
+    "name": "James Walsh"
+  },
+  "plugins": [
+    {
+      "name": "mind-map",
+      "source": ".",
+      "description": "Local knowledge graph of your work with Claude, recorded by Claude as you work."
+    }
+  ]
+}

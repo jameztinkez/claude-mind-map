@@ -1,0 +1,27 @@
+{
+  "description": "Track Claude Code sessions for the mind map and remind Claude to record to it",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\" session-start",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\" session-end",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
