@@ -1,0 +1,25 @@
+[project]
+name = "claude-mind-map"
+version = "0.1.0"
+description = "Local knowledge graph of work done with Claude, recorded by Claude via MCP"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3,<3",
+    "pydantic>=2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+mindmap-mcp = "mindmap.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

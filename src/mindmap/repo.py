@@ -1,0 +1,439 @@
+"""Repository layer: every read and write of the graph goes through here.
+
+All user-supplied text is passed through :mod:`mindmap.guard` before it is
+stored. Mentions and edges are stored against the node that was actually
+matched; alias resolution happens at query time so alias merges can be undone.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import re
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+from . import guard
+from .config import db_path
+from .db import connect
+
+CHAT_ID_RE = re.compile(r"^(cc|desk|ai):[A-Za-z0-9\-]{8,64}$")
+SOURCES = {"claude-code", "claude-desktop", "claude-ai"}
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def normalise(label: str) -> str:
+    return " ".join(label.casefold().split()).strip(" .,:;")
+
+
+@dataclass
+class RecordResult:
+    chat_id: str
+    created: list[str] = field(default_factory=list)
+    reused: list[str] = field(default_factory=list)
+    relations: int = 0
+    rejected: list[dict] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        return {
+            "chat_id": self.chat_id,
+            "created": self.created,
+            "reused": self.reused,
+            "relations_recorded": self.relations,
+            "rejected": self.rejected,
+            "notes": self.notes,
+        }
+
+
+class Repo:
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path) if path else db_path()
+        self.conn: sqlite3.Connection = connect(self.path)
+
+    def close(self) -> None:
+        self.conn.close()
+
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self.conn
+        except BaseException:
+            self.conn.execute("ROLLBACK")
+            raise
+        else:
+            self.conn.execute("COMMIT")
+
+    # ------------------------------------------------------------------ chats
+
+    def ensure_chat(
+        self,
+        chat_id: str,
+        source: str,
+        *,
+        session_id: str | None = None,
+        project: str | None = None,
+        title: str | None = None,
+        model: str | None = None,
+        url: str | None = None,
+        resume_cmd: str | None = None,
+        resolved: bool = True,
+        rejected: list[dict] | None = None,
+    ) -> None:
+        """Create the chat if new; otherwise refresh it. Text fields are guarded."""
+        if not CHAT_ID_RE.match(chat_id):
+            raise ValueError("invalid chat id")
+        if source not in SOURCES:
+            raise ValueError("invalid source")
+        title = self._guarded(guard.clean_title, title, "chat.title", chat_id, rejected)
+        model = self._guarded(guard.clean_model, model, "chat.model", chat_id, rejected)
+        url = self._guarded(guard.clean_url, url, "chat.url", chat_id, rejected)
+        ts = now()
+        row = self.conn.execute("SELECT models FROM chats WHERE id = ?", (chat_id,)).fetchone()
+        if row is None:
+            self.conn.execute(
+                """INSERT INTO chats(id, source, session_id, title, url, resume_cmd, project,
+                                     models, resolved, started_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (chat_id, source, session_id, title, url, resume_cmd, project,
+                 json.dumps([model] if model else []), int(resolved), ts, ts),
+            )
+            return
+        models = json.loads(row["models"] or "[]")
+        if model and model not in models:
+            models.append(model)
+        self.conn.execute(
+            """UPDATE chats SET updated_at = ?, models = ?,
+                   title = COALESCE(?, title), url = COALESCE(?, url),
+                   resume_cmd = COALESCE(?, resume_cmd), project = COALESCE(?, project)
+               WHERE id = ?""",
+            (ts, json.dumps(models), title, url, resume_cmd, project, chat_id),
+        )
+
+    def set_chat_summary(self, chat_id: str, summary: str, title: str | None = None) -> RecordResult:
+        result = RecordResult(chat_id)
+        clean_summary = self._guarded(guard.clean_summary, summary, "summary", chat_id, result.rejected)
+        clean_title = self._guarded(guard.clean_title, title, "title", chat_id, result.rejected)
+        with self.tx():
+            self.conn.execute(
+                "UPDATE chats SET summary = COALESCE(?, summary), title = COALESCE(?, title), updated_at = ? WHERE id = ?",
+                (clean_summary, clean_title, now(), chat_id),
+            )
+        return result
+
+    def get_chat(self, chat_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
+        return _chat_dict(row) if row else None
+
+    # ------------------------------------------------------------------ nodes
+
+    def resolve(self, node_id: int) -> int:
+        """Follow alias_of to the primary node."""
+        seen = set()
+        while node_id not in seen:
+            seen.add(node_id)
+            row = self.conn.execute("SELECT alias_of FROM nodes WHERE id = ?", (node_id,)).fetchone()
+            if row is None or row["alias_of"] is None:
+                return node_id
+            node_id = row["alias_of"]
+        return node_id
+
+    def group_ids(self, primary_id: int) -> list[int]:
+        """The primary node and every node that resolves to it."""
+        ids = [primary_id]
+        frontier = [primary_id]
+        while frontier:
+            q = ",".join("?" * len(frontier))
+            rows = self.conn.execute(f"SELECT id FROM nodes WHERE alias_of IN ({q})", frontier).fetchall()
+            frontier = [r["id"] for r in rows if r["id"] not in ids]
+            ids.extend(frontier)
+        return ids
+
+    def find_node(self, label: str) -> sqlite3.Row | None:
+        row = self.conn.execute("SELECT * FROM nodes WHERE norm_label = ?", (normalise(label),)).fetchone()
+        if row is None:
+            return None
+        primary = self.resolve(row["id"])
+        if primary != row["id"]:
+            return self.conn.execute("SELECT * FROM nodes WHERE id = ?", (primary,)).fetchone()
+        return row
+
+    def _upsert_node(self, label: str, type_: str, url: str | None, summary: str | None,
+                     result: RecordResult) -> int:
+        norm = normalise(label)
+        ts = now()
+        row = self.conn.execute("SELECT * FROM nodes WHERE norm_label = ?", (norm,)).fetchone()
+        if row is None:
+            cur = self.conn.execute(
+                """INSERT INTO nodes(label, norm_label, type, url, summary, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (label, norm, type_, url, summary, ts, ts),
+            )
+            result.created.append(label)
+            return cur.lastrowid
+        self.conn.execute(
+            """UPDATE nodes SET updated_at = ?, url = COALESCE(url, ?), summary = COALESCE(summary, ?)
+               WHERE id = ?""",
+            (ts, url, summary, row["id"]),
+        )
+        primary_id = self.resolve(row["id"])
+        if primary_id != row["id"]:
+            primary = self.conn.execute("SELECT label FROM nodes WHERE id = ?", (primary_id,)).fetchone()
+            result.notes.append(f"'{label}' is an alias of '{primary['label']}'")
+        if row["type"] != type_:
+            result.notes.append(f"'{row['label']}' already exists with type '{row['type']}' (kept)")
+        result.reused.append(row["label"])
+        return row["id"]
+
+    def _mention(self, chat_id: str, node_id: int) -> None:
+        ts = now()
+        self.conn.execute(
+            """INSERT INTO mentions(chat_id, node_id, count, first_seen, last_seen) VALUES (?, ?, 1, ?, ?)
+               ON CONFLICT(chat_id, node_id) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen""",
+            (chat_id, node_id, ts, ts),
+        )
+
+    def _edge(self, chat_id: str, src: int, dst: int, relation: str, weight: float) -> None:
+        ts = now()
+        self.conn.execute(
+            """INSERT INTO edges(src, dst, relation, weight, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(src, dst, relation) DO UPDATE SET weight = weight + excluded.weight,
+                   updated_at = excluded.updated_at""",
+            (src, dst, relation, weight, ts, ts),
+        )
+        edge_id = self.conn.execute(
+            "SELECT id FROM edges WHERE src = ? AND dst = ? AND relation = ?", (src, dst, relation)
+        ).fetchone()["id"]
+        self.conn.execute("INSERT OR IGNORE INTO edge_chats(edge_id, chat_id) VALUES (?, ?)", (edge_id, chat_id))
+
+    # ----------------------------------------------------------------- record
+
+    def record(self, chat_id: str, entities: list[dict], relations: list[dict] | None = None) -> RecordResult:
+        """Record entities mentioned in a chat and relationships between them.
+
+        ``entities``: ``{label, type, url?, summary?}``.
+        ``relations``: ``{source, target, relation, weight?}`` (labels). A label not
+        in ``entities`` and not already in the graph is created with type ``topic``.
+        """
+        result = RecordResult(chat_id)
+        if self.conn.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone() is None:
+            raise ValueError("unknown chat id")
+        relations = relations or []
+        with self.tx():
+            ids: dict[str, int] = {}
+            for i, ent in enumerate(entities):
+                where = f"entities[{i}]"
+                try:
+                    type_ = guard.clean_type(ent.get("type") or "topic")
+                    label = guard.clean_label(ent.get("label", ""), type_)
+                except guard.Rejected as e:
+                    self._reject(chat_id, where, e.reason, result)
+                    continue
+                url = self._guarded(guard.clean_url, ent.get("url"), f"{where}.url", chat_id, result.rejected)
+                summary = self._guarded(guard.clean_summary, ent.get("summary"), f"{where}.summary",
+                                        chat_id, result.rejected)
+                node_id = self._upsert_node(label, type_, url, summary, result)
+                ids[normalise(label)] = node_id
+                self._mention(chat_id, node_id)
+
+            for i, rel in enumerate(relations):
+                where = f"relations[{i}]"
+                try:
+                    relation = guard.clean_relation(rel.get("relation", ""))
+                    ends = []
+                    for key in ("source", "target"):
+                        raw = rel.get(key, "")
+                        norm = normalise(raw) if isinstance(raw, str) else ""
+                        if norm not in ids:
+                            # Already-stored nodes passed the guard when created
+                            # (with their type), so reuse them as-is.
+                            existing = self.conn.execute(
+                                "SELECT id FROM nodes WHERE norm_label = ?", (norm,)).fetchone()
+                            if existing:
+                                ids[norm] = existing["id"]
+                            else:
+                                lbl = guard.clean_label(raw)
+                                ids[norm] = self._upsert_node(lbl, "topic", None, None, result)
+                                result.notes.append(f"'{lbl}' was not in entities; created as type 'topic'")
+                            self._mention(chat_id, ids[norm])
+                        ends.append(ids[norm])
+                except guard.Rejected as e:
+                    self._reject(chat_id, where, e.reason, result)
+                    continue
+                if self.resolve(ends[0]) == self.resolve(ends[1]):
+                    result.notes.append(f"{where}: skipped, source and target are the same node")
+                    continue
+                weight = rel.get("weight") or 1.0
+                try:
+                    weight = max(0.1, min(float(weight), 10.0))
+                except (TypeError, ValueError):
+                    weight = 1.0
+                self._edge(chat_id, ends[0], ends[1], relation, weight)
+                result.relations += 1
+            self.conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now(), chat_id))
+        # Dedupe created/reused lists while keeping order.
+        result.created = list(dict.fromkeys(result.created))
+        result.reused = [r for r in dict.fromkeys(result.reused) if r not in result.created]
+        return result
+
+    # ------------------------------------------------------------------ query
+
+    def search(self, query: str, type_: str | None = None, limit: int = 20) -> dict:
+        """Find nodes by label or summary, plus close spellings, for reuse."""
+        limit = max(1, min(int(limit), 100))
+        norm = normalise(query)
+        esc = norm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = f"%{esc}%"
+        params: list = [like, like]
+        sql = """SELECT n.*, COALESCE(m.mentions, 0) AS mentions, COALESCE(m.chats, 0) AS chats
+                 FROM nodes n
+                 LEFT JOIN (SELECT node_id, SUM(count) AS mentions, COUNT(*) AS chats
+                            FROM mentions GROUP BY node_id) m ON m.node_id = n.id
+                 WHERE (n.norm_label LIKE ? ESCAPE '\\' OR lower(COALESCE(n.summary, '')) LIKE ? ESCAPE '\\')"""
+        if type_:
+            sql += " AND n.type = ?"
+            params.append(type_.strip().lower())
+        sql += " ORDER BY (n.norm_label = ?) DESC, mentions DESC, n.label LIMIT ?"
+        params += [norm, limit * 3]
+        matches = self._collapse_aliases(self.conn.execute(sql, params).fetchall())[:limit]
+
+        similar: list[dict] = []
+        if len(matches) < limit:
+            labels = {r["norm_label"]: r for r in self.conn.execute("SELECT * FROM nodes WHERE alias_of IS NULL")}
+            found = {m["label"].casefold() for m in matches}
+            for close in difflib.get_close_matches(norm, list(labels), n=5, cutoff=0.75):
+                row = labels[close]
+                if row["label"].casefold() not in found:
+                    similar.append({"label": row["label"], "type": row["type"]})
+        return {"matches": matches, "similar": similar}
+
+    def _collapse_aliases(self, rows: list[sqlite3.Row]) -> list[dict]:
+        out: dict[int, dict] = {}
+        for r in rows:
+            primary_id = self.resolve(r["id"])
+            if primary_id in out:
+                continue
+            p = r if primary_id == r["id"] else self.conn.execute(
+                "SELECT * FROM nodes WHERE id = ?", (primary_id,)).fetchone()
+            ids = self.group_ids(primary_id)
+            q = ",".join("?" * len(ids))
+            stats = self.conn.execute(
+                f"SELECT COALESCE(SUM(count),0) AS mentions, COUNT(DISTINCT chat_id) AS chats FROM mentions WHERE node_id IN ({q})",
+                ids).fetchone()
+            aliases = [a["label"] for a in self.conn.execute(
+                f"SELECT label FROM nodes WHERE id IN ({q}) AND id != ?", [*ids, primary_id])]
+            out[primary_id] = {
+                "label": p["label"], "type": p["type"], "url": p["url"], "summary": p["summary"],
+                "mentions": stats["mentions"], "chats": stats["chats"], "aliases": aliases,
+            }
+        return list(out.values())
+
+    def related(self, label: str, limit: int = 20) -> dict | None:
+        """Everything linked to ``label``: relationships, chats and co-mentioned nodes."""
+        limit = max(1, min(int(limit), 100))
+        node = self.find_node(label)
+        if node is None:
+            return None
+        ids = self.group_ids(node["id"])
+        q = ",".join("?" * len(ids))
+
+        rels = []
+        for r in self.conn.execute(
+            f"""SELECT e.relation, e.weight, e.src, e.dst FROM edges e
+                WHERE e.src IN ({q}) OR e.dst IN ({q}) ORDER BY e.weight DESC LIMIT ?""",
+            [*ids, *ids, limit * 2],
+        ):
+            outgoing = r["src"] in ids
+            other_id = self.resolve(r["dst"] if outgoing else r["src"])
+            if other_id in ids:
+                continue
+            other = self.conn.execute("SELECT label, type, url FROM nodes WHERE id = ?", (other_id,)).fetchone()
+            rels.append({
+                "direction": "out" if outgoing else "in", "relation": r["relation"],
+                "label": other["label"], "type": other["type"], "url": other["url"], "weight": r["weight"],
+            })
+
+        chats = [
+            _chat_dict(r) | {"last_seen": r["last_seen"]}
+            for r in self.conn.execute(
+                f"""SELECT c.*, MAX(m.last_seen) AS last_seen FROM mentions m JOIN chats c ON c.id = m.chat_id
+                    WHERE m.node_id IN ({q}) GROUP BY c.id ORDER BY last_seen DESC LIMIT ?""",
+                [*ids, limit],
+            )
+        ]
+
+        co: dict[int, dict] = {}
+        for r in self.conn.execute(
+            f"""SELECT m2.node_id, COUNT(DISTINCT m2.chat_id) AS shared FROM mentions m1
+                JOIN mentions m2 ON m1.chat_id = m2.chat_id
+                WHERE m1.node_id IN ({q}) AND m2.node_id NOT IN ({q})
+                GROUP BY m2.node_id ORDER BY shared DESC LIMIT ?""",
+            [*ids, *ids, limit * 2],
+        ):
+            pid = self.resolve(r["node_id"])
+            if pid in ids:
+                continue
+            if pid not in co:
+                n = self.conn.execute("SELECT label, type FROM nodes WHERE id = ?", (pid,)).fetchone()
+                co[pid] = {"label": n["label"], "type": n["type"], "shared_chats": 0}
+            co[pid]["shared_chats"] += r["shared"]
+
+        aliases = [a["label"] for a in self.conn.execute(
+            f"SELECT label FROM nodes WHERE id IN ({q}) AND id != ?", [*ids, node["id"]])]
+        return {
+            "node": {"label": node["label"], "type": node["type"], "url": node["url"],
+                     "summary": node["summary"], "aliases": aliases},
+            "relations": rels[:limit],
+            "chats": chats,
+            "co_mentioned": sorted(co.values(), key=lambda x: -x["shared_chats"])[:limit],
+        }
+
+    def stats(self) -> dict:
+        one = lambda sql: self.conn.execute(sql).fetchone()[0]  # noqa: E731
+        return {
+            "chats": one("SELECT COUNT(*) FROM chats"),
+            "nodes": one("SELECT COUNT(*) FROM nodes WHERE alias_of IS NULL"),
+            "aliases": one("SELECT COUNT(*) FROM nodes WHERE alias_of IS NOT NULL"),
+            "edges": one("SELECT COUNT(*) FROM edges"),
+            "guard_rejections": one("SELECT COUNT(*) FROM guard_log"),
+        }
+
+    # ---------------------------------------------------------------- helpers
+
+    def _reject(self, chat_id: str | None, where: str, reason: str, result: RecordResult) -> None:
+        result.rejected.append({"where": where, "reason": reason})
+        self.conn.execute(
+            "INSERT INTO guard_log(at, chat_id, field, reason) VALUES (?, ?, ?, ?)",
+            (now(), chat_id, where, reason),
+        )
+
+    def _guarded(self, fn, value, where: str, chat_id: str | None, rejected: list[dict] | None):
+        """Run a guard function; on rejection, log it and return None."""
+        try:
+            return fn(value)
+        except guard.Rejected as e:
+            if rejected is not None:
+                rejected.append({"where": where, "reason": e.reason})
+            # guard_log has no FK on chat_id, so this is safe before the chat exists.
+            self.conn.execute(
+                "INSERT INTO guard_log(at, chat_id, field, reason) VALUES (?, ?, ?, ?)",
+                (now(), chat_id, where, e.reason),
+            )
+            return None
+
+
+def _chat_dict(row: sqlite3.Row) -> dict:
+    return {
+        "chat_id": row["id"], "source": row["source"], "title": row["title"], "summary": row["summary"],
+        "url": row["url"], "resume_cmd": row["resume_cmd"], "project": row["project"],
+        "models": json.loads(row["models"] or "[]"), "started_at": row["started_at"],
+        "resolved": bool(row["resolved"]),
+    }

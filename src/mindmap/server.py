@@ -1,0 +1,184 @@
+"""MCP server: the tools Claude uses to record and query the mind map."""
+
+from __future__ import annotations
+
+import functools
+import threading
+import uuid
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BaseModel, Field
+
+from .repo import CHAT_ID_RE, Repo
+from .session import current_session, default_source
+
+INSTRUCTIONS = """\
+Mind map: a local knowledge graph of the user's work with Claude.
+
+Record the important things in this conversation as it goes, using `record`:
+topics, tickets (e.g. JIRA keys), repositories, PRs, services, libraries,
+decisions, bugs, documents and other unique references. Choose each entity's
+type yourself, add a URL whenever you know one (e.g. the JIRA browse URL), and
+add relationships between entities when the conversation makes them clear.
+
+Call `search` before inventing a new label so existing nodes are reused.
+Use `related` to find past conversations about something.
+
+Never record credentials: no tokens, API keys, passwords, secrets or signed
+URLs, as labels, summaries or URLs. The server rejects them anyway.
+
+Outside Claude Code, the first call returns a `chat_id`; pass it to every later
+call in the same conversation.
+"""
+
+server = MCPServer("mind-map", instructions=INSTRUCTIONS)
+
+_repo: Repo | None = None
+_lock = threading.Lock()
+
+
+def serialised(fn):
+    """One tool call at a time against the shared connection; user errors go back to Claude."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _lock:
+            try:
+                return fn(*args, **kwargs)
+            except ValueError as e:
+                raise ToolError(str(e)) from e
+    return wrapper
+
+
+def repo() -> Repo:
+    global _repo
+    if _repo is None:
+        _repo = Repo()
+    return _repo
+
+
+class Entity(BaseModel):
+    label: str = Field(description="Canonical name, e.g. 'PROJ-123', 'OAuth login', 'payments-service'")
+    type: str = Field(description="Your choice of kind, e.g. topic, jira, repo, pr, service, library, decision, bug, doc")
+    url: str | None = Field(default=None, description="Link for this entity if known (http/https)")
+    summary: str | None = Field(default=None, description="One short sentence on what it is (max 500 chars)")
+
+
+class Relation(BaseModel):
+    source: str = Field(description="Label of the source entity")
+    target: str = Field(description="Label of the target entity")
+    relation: str = Field(description="Verb phrase, e.g. 'implements', 'blocks', 'depends on', 'fixes', 'part of'")
+    weight: float | None = Field(default=None, description="Strength 0.1-10, default 1")
+
+
+def _resolve_chat(chat_id: str | None, chat_title: str | None, model: str | None,
+                  rejected: list[dict]) -> str:
+    """Return the chat id for this call, creating the chat row if needed."""
+    r = repo()
+    session = current_session()
+    if session and not chat_id:
+        r.ensure_chat(session.chat_id, "claude-code", session_id=session.session_id,
+                      project=session.project, title=chat_title, model=model,
+                      resume_cmd=session.resume_cmd, rejected=rejected)
+        return session.chat_id
+    if chat_id:
+        if not CHAT_ID_RE.match(chat_id):
+            raise ValueError("chat_id is not valid; omit it to start a new chat record")
+        existing = r.get_chat(chat_id)
+        source = existing["source"] if existing else default_source()
+        r.ensure_chat(chat_id, source, title=chat_title, model=model,
+                      resolved=bool(existing and existing["resolved"]), rejected=rejected)
+        return chat_id
+    new_id = f"desk:{uuid.uuid4()}"
+    r.ensure_chat(new_id, default_source(), title=chat_title, model=model, resolved=False, rejected=rejected)
+    return new_id
+
+
+@server.tool()
+@serialised
+def record(
+    entities: list[Entity],
+    relations: list[Relation] | None = None,
+    chat_title: str | None = None,
+    model: str | None = None,
+    chat_id: str | None = None,
+) -> dict:
+    """Record entities discussed in this conversation and relationships between them.
+
+    Call whenever something worth remembering comes up (tickets, topics, repos,
+    decisions...). Safe to call repeatedly: existing labels are reused and
+    mention counts increase. `model` is your model id. `chat_title` is a short
+    title for the conversation. Outside Claude Code, pass the `chat_id` returned
+    by your first call.
+    """
+    rejected: list[dict] = []
+    cid = _resolve_chat(chat_id, chat_title, model, rejected)
+    result = repo().record(
+        cid,
+        [e.model_dump() for e in entities],
+        [r.model_dump() for r in (relations or [])],
+    )
+    out = result.as_dict()
+    out["rejected"] = rejected + out["rejected"]
+    return out
+
+
+@server.tool()
+@serialised
+def search(query: str, type: str | None = None, limit: int = 20) -> dict:
+    """Find existing entities by label or summary (and close spellings).
+
+    Use before recording a new label so existing nodes are reused.
+    """
+    return repo().search(query, type, limit)
+
+
+@server.tool()
+@serialised
+def related(label: str, limit: int = 20) -> dict:
+    """Show what is linked to an entity: relationships, past conversations
+    (with links to reopen them) and entities often discussed alongside it."""
+    found = repo().related(label, limit)
+    if found is None:
+        return {"found": False, "similar": repo().search(label, limit=5)["similar"]}
+    return {"found": True, **found}
+
+
+@server.tool()
+@serialised
+def summarise_chat(
+    summary: str,
+    title: str | None = None,
+    model: str | None = None,
+    chat_id: str | None = None,
+) -> dict:
+    """Set a one or two sentence summary (and optional title) for this conversation.
+
+    Call near the end of a conversation, or when its focus becomes clear.
+    """
+    rejected: list[dict] = []
+    cid = _resolve_chat(chat_id, title, model, rejected)
+    out = repo().set_chat_summary(cid, summary, title).as_dict()
+    out["rejected"] = rejected + out["rejected"]
+    return out
+
+
+@server.tool()
+@serialised
+def status() -> dict:
+    """Show the database location, the detected conversation and graph counts."""
+    session = current_session()
+    return {
+        "database": str(repo().path),
+        "claude_code_session": session.session_id if session else None,
+        "chat_id": session.chat_id if session else None,
+        **repo().stats(),
+    }
+
+
+def main() -> None:
+    server.run("stdio")
+
+
+if __name__ == "__main__":
+    main()
