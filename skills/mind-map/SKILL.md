@@ -48,9 +48,25 @@ what already exists.
 
 ## URLs
 
-Add a `url` whenever you know the real link: a JIRA browse URL from the JIRA
-tools, a PR URL from `gh`, a Confluence or docs page. Don't guess URL patterns
-you haven't seen in this conversation. Links must be plain `http(s)`.
+Links are what make the map useful later: the user clicks a node to get back to
+the ticket, PR or page. Give every entity that lives somewhere on the web its
+`url` whenever this conversation showed or used it:
+
+- **Tickets:** the JIRA browse URL from the JIRA tools' results, or one the user
+  pasted. After one key in a project has its link, the server fills in the
+  project's other keys automatically.
+- **Code:** PR, issue and repo URLs from `gh` or git remotes.
+- **Documentation:** every page you read, fetched, searched or cited, e.g. a
+  Microsoft Learn, vendor or Confluence page. Link the entity to the page that
+  explains it best.
+- **Products, libraries and tools:** their official page, if one came up.
+
+The `record` result lists `missing_links`: linkable entities still without a
+link. If you know any of them from this conversation, add them with `set_link`
+(it doesn't count a new mention). Also use `set_link` to correct a wrong link.
+
+Never guess a URL or build one from a pattern you haven't seen work in this
+conversation. Links must be plain `http(s)`.
 
 ## Relationships
 

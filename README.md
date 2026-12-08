@@ -54,7 +54,7 @@ From a terminal: `python3 scripts/launch.py app [port]`.
 
 - **3D or 2D:** the **3D** and **2D** buttons on the console frame switch views. 2D is a flat canvas you can pan and zoom. Node size grows with the number of mentions, and chats are peach capsules or cubes.
 - **Clusters:** clicking a node focuses its cluster (the nodes connected to it). Every unconnected cluster leaves the screen until you press **Exit cluster**, press Esc or click the background.
-  - Step through clusters, largest first, with ←/→ (one at a time) or ↑/↓ (ten at a time), or with the ‹ › « » buttons on the bottom bar. The side panel shows which cluster you're on, e.g. "2/14".
+  - Zoomed out, the arrow keys move the view around the map (hold Shift to move further). Inside a cluster, they step through clusters, largest first: ←/→ one at a time, ↑/↓ ten at a time. The ‹ › « » buttons on the bottom bar step through clusters from either view. The side panel shows which cluster you're on, e.g. "2/14".
 - **Colour** shows a type family: orange for work items, blue for systems and code, rose for topics and decisions, grey for other types. Only three hues stay distinguishable across all pairs on the black console background (checked with the dataviz palette validator). The console's own frame colours are decoration only. Labels, the legend, tooltips and the table view show each node's exact type.
 - **Clicking a node** also highlights its neighbours and opens its details: summary, link, aliases, relationships and conversations. ⌘/Ctrl-click opens the node's URL directly.
 - **Links:** the info panel on the right collects a node's web links: its own, its related nodes' and the claude.ai pages of its conversations. Click one to open it in a new tab.
@@ -65,7 +65,9 @@ From a terminal: `python3 scripts/launch.py app [port]`.
 - **Full screen:** the **Full screen** button on the console bar hides the sidebar and page header and puts the browser into full screen. Where the browser refuses, the same layout still fills the window. The map always sizes itself to the screen space left below it.
 - **Table:** the **Table** button on the console bar swaps the map for a sortable table of the same entities, with clickable links. Clicking a row shows its details, and **Map** switches back.
 - **Refresh:** the **Refresh** button on the console bar loads anything Claude has recorded since the page opened. Nodes already on screen keep their places.
-- **Aliases and relationships:** open **Edit aliases & relationships** in a node's info panel.
+- **Links:** open **Edit link, aliases & relationships** in a node's info panel to add, change or remove its web link. Claude adds links as it records (JIRA, PRs, docs pages it read) and can fix one with the `set_link` tool. Once one JIRA key in a project has a link, the project's other keys get one too. A Claude Desktop chat with no link has a box where you paste its claude.ai address.
+- **Titles:** with **Labels: Auto**, a zoomed-out map shows only each cluster's central node's title; inside a cluster, every node shows its title.
+- **Aliases and relationships:** open **Edit link, aliases & relationships** in a node's info panel.
   - **Merge another node into this one** makes a duplicate (e.g. `k8s` into `Kubernetes`) an alias. You choose which name the map shows, and the merged node's chats and relationships move across.
   - Each alias has **Show this name** (make it the displayed name) and **Split off** (make it a separate node again).
   - **Add a relationship with** picks another node, the direction and a phrase. You can reuse an existing phrase or type a new one. Each relationship also has a remove button.

@@ -39,6 +39,25 @@ def chat_id_from_url(url: str) -> str:
 SOURCES = {"claude-code", "claude-desktop", "claude-ai"}
 
 
+def canonical_chat_url(url: str) -> str:
+    """The canonical https://claude.ai link for a pasted chat link; ValueError if it isn't one.
+
+    Accepts the link as copied from a browser (with any ?query or #fragment) or
+    the claude://claude.ai/... form Claude Desktop uses.
+    """
+    if not isinstance(url, str):
+        raise ValueError("not a link")
+    u = url.strip().split("#", 1)[0].split("?", 1)[0].rstrip("/")
+    if u.startswith("claude://claude.ai/"):
+        u = "https://claude.ai/" + u[len("claude://claude.ai/"):]
+    m = CHAT_URL_RE.match(u)
+    if not m:
+        raise ValueError("that isn't a claude.ai chat link; it should look like "
+                         "https://claude.ai/chat/<id> or https://claude.ai/code/session_<id>")
+    return (f"https://claude.ai/chat/{m.group('uuid').lower()}" if m.group("uuid")
+            else f"https://claude.ai/code/session_{m.group('session')}")
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -55,9 +74,10 @@ class RecordResult:
     relations: int = 0
     rejected: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    missing_links: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        return {
+        out = {
             "chat_id": self.chat_id,
             "created": self.created,
             "reused": self.reused,
@@ -65,6 +85,24 @@ class RecordResult:
             "rejected": self.rejected,
             "notes": self.notes,
         }
+        if self.missing_links:
+            out["missing_links"] = self.missing_links
+            out["missing_links_hint"] = (
+                "These usually have a web page but have no link yet. If this conversation showed or used "
+                "their URL (a ticket, PR, repo, docs page you read or fetched), add it with set_link or by "
+                "recording the entity again with url. Don't guess URLs.")
+        return out
+
+
+# Types whose entities normally live at a web address: the record result asks for their link.
+LINKABLE_TYPES = {
+    "jira", "ticket", "issue", "epic", "story", "pr", "pull request", "merge request", "repo", "repository",
+    "doc", "docs", "document", "page", "article", "website", "spec", "rfc", "adr", "library", "package",
+    "product", "tool", "api", "dataset", "hardware", "device", "confluence", "commit", "release",
+}
+
+# JIRA-style keys: once one key's browse link is known, the project's other keys get the same pattern.
+JIRA_KEY_RE = re.compile(r"^([A-Z][A-Z0-9]{1,9})-(\d{1,7})$")
 
 
 class Repo:
@@ -156,6 +194,26 @@ class Repo:
              resume_cmd, project, session_id, chat_id),
         )
 
+    def chat_by_url(self, url: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM chats WHERE url = ?", (url,)).fetchone()
+        return _chat_dict(row) if row else None
+
+    def set_chat_url(self, chat_id: str, url: str) -> str:
+        """Link a chat to its claude.ai page (pasted by the user). Returns the canonical link."""
+        chat = self.get_chat(chat_id)
+        if chat is None:
+            raise ValueError("unknown chat")
+        if chat["source"] == "claude-code":
+            raise ValueError("Claude Code sessions open by their session id and don't need a link")
+        url = canonical_chat_url(url)
+        other = self.chat_by_url(url)
+        if other and other["chat_id"] != chat_id:
+            raise ValueError(f"that link already belongs to another chat in the map: "
+                             f"{other.get('title') or other['chat_id']}")
+        with self.tx():
+            self.conn.execute("UPDATE chats SET url = ?, resolved = 1 WHERE id = ?", (url, chat_id))
+        return url
+
     def set_chat_summary(self, chat_id: str, summary: str, title: str | None = None) -> RecordResult:
         result = RecordResult(chat_id)
         clean_summary = self._guarded(guard.clean_summary, summary, "summary", chat_id, result.rejected)
@@ -209,6 +267,10 @@ class Repo:
                      result: RecordResult) -> int:
         norm = normalise(label)
         ts = now()
+        if url:
+            self._learn_link_rule(label, url)
+        else:
+            url = self._link_from_rule(label)
         row = self.conn.execute("SELECT * FROM nodes WHERE norm_label = ?", (norm,)).fetchone()
         if row is None:
             cur = self.conn.execute(
@@ -318,6 +380,7 @@ class Repo:
                 self._edge(chat_id, ends[0], ends[1], relation, weight)
                 result.relations += 1
             self.conn.execute("UPDATE chats SET updated_at = ? WHERE id = ? AND imported = 0", (now(), chat_id))
+        result.missing_links = self.missing_links(list(ids.values()))
         # Dedupe created/reused lists while keeping order.
         result.created = list(dict.fromkeys(result.created))
         result.reused = [r for r in dict.fromkeys(result.reused) if r not in result.created]
@@ -416,6 +479,57 @@ class Repo:
                 f"DELETE FROM edges WHERE relation = ? AND src IN ({qs}) AND dst IN ({qd})",
                 [relation, *group_src, *group_dst])
         return cur.rowcount
+
+    # ----------------------------------------------------------------- links
+
+    def _link_from_rule(self, label: str) -> str | None:
+        m = JIRA_KEY_RE.match(label.strip())
+        if not m:
+            return None
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (f"link_rule:jira:{m.group(1)}",)).fetchone()
+        return row["value"].replace("{key}", label.strip()) if row else None
+
+    def _learn_link_rule(self, label: str, url: str) -> None:
+        """From PROJ-12 at https://host/browse/PROJ-12, learn the PROJ link pattern and fill in its other keys."""
+        key = label.strip()
+        m = JIRA_KEY_RE.match(key)
+        if not m or not re.search(rf"/browse/{re.escape(key)}/?$", url.split("?", 1)[0].split("#", 1)[0]):
+            return
+        template = url.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        template = template[: -len(key)] + "{key}"
+        self.conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                          (f"link_rule:jira:{m.group(1)}", template))
+        for row in self.conn.execute("SELECT id, label FROM nodes WHERE url IS NULL").fetchall():
+            km = JIRA_KEY_RE.match(row["label"].strip())
+            if km and km.group(1) == m.group(1):
+                self.conn.execute("UPDATE nodes SET url = ?, updated_at = ? WHERE id = ?",
+                                  (template.replace("{key}", row["label"].strip()), now(), row["id"]))
+
+    def set_node_url(self, node_id: int, url: str | None) -> str | None:
+        """Add, replace or (with an empty url) remove an entity's link. Applied to the shown node."""
+        self._node(node_id)
+        pid = self.resolve(node_id)
+        clean = None
+        if url and url.strip():
+            try:
+                clean = guard.clean_url(url.strip())
+            except guard.Rejected as e:
+                raise ValueError(f"link not saved ({e.reason})") from None
+            if not clean:
+                raise ValueError("link not saved (only http and https links are allowed)")
+        with self.tx():
+            self.conn.execute("UPDATE nodes SET url = ?, updated_at = ? WHERE id = ?", (clean, now(), pid))
+            if clean:
+                self._learn_link_rule(self._node(pid)["label"], clean)
+        return clean
+
+    def missing_links(self, node_ids: list[int]) -> list[str]:
+        out = []
+        for nid in dict.fromkeys(self.resolve(n) for n in node_ids):
+            row = self._node(nid)
+            if not row["url"] and row["type"] in LINKABLE_TYPES:
+                out.append(row["label"])
+        return out
 
     # ------------------------------------------------------------------ query
 

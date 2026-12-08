@@ -11,7 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
 from . import appctl, importer
-from .repo import CHAT_ID_RE, Repo, chat_id_from_url
+from .repo import CHAT_ID_RE, Repo, canonical_chat_url, chat_id_from_url
 from .session import current_session, default_source
 
 INSTRUCTIONS = """\
@@ -20,8 +20,14 @@ Mind map: a local knowledge graph of the user's work with Claude.
 Record the important things in this conversation as it goes, using `record`:
 topics, tickets (e.g. JIRA keys), repositories, PRs, services, libraries,
 decisions, bugs, documents and other unique references. Choose each entity's
-type yourself, add a URL whenever you know one (e.g. the JIRA browse URL), and
-add relationships between entities when the conversation makes them clear.
+type yourself and add relationships between entities when the conversation
+makes them clear.
+
+Links matter: give an entity its `url` whenever the conversation showed or used
+one: a JIRA or other ticket's browse URL (from the JIRA tools or the user), a PR
+or repo, a documentation page you read, fetched or cited (e.g. Microsoft Learn),
+a product page. The `record` result lists linkable entities still missing a
+link; add any you know with `set_link`. Never guess a URL.
 
 Call `search` before inventing a new label so existing nodes are reused.
 Use `related` to find past conversations about something.
@@ -99,6 +105,11 @@ def _resolve_chat(chat_id: str | None, chat_title: str | None, model: str | None
                       resolved=bool(chat_url) or bool(existing and existing["resolved"]), rejected=rejected)
         return chat_id
     if url_chat_id:
+        # A chat already linked to this page (e.g. a Desktop chat the user linked in the app) keeps its id.
+        linked = r.chat_by_url(canonical_chat_url(chat_url))
+        if linked:
+            r.ensure_chat(linked["chat_id"], linked["source"], title=chat_title, model=model, rejected=rejected)
+            return linked["chat_id"]
         existing = r.get_chat(url_chat_id)
         r.ensure_chat(url_chat_id, existing["source"] if existing else "claude-ai", title=chat_title,
                       model=model, url=chat_url, resolved=True, rejected=rejected)
@@ -261,6 +272,25 @@ def finish_import(chat_id: str, skipped: bool = False) -> dict:
 def import_status() -> dict:
     """Show how many past conversations are queued, done and skipped, by source."""
     return importer.queue_status(repo())
+
+
+@server.tool()
+@serialised
+def set_link(label: str, url: str) -> dict:
+    """Add or correct the web link of an existing entity, without counting a new mention.
+
+    Use it when a URL for something already in the mind map comes up: a ticket's
+    browse page, a PR, a repo, a documentation page you read or fetched. Only use
+    URLs you saw or used in this conversation; don't guess. Setting one JIRA key's
+    link also links the project's other keys.
+    """
+    r = repo()
+    row = r.find_node(label)
+    if row is None:
+        raise ValueError(f"no node called {label!r}; use search to find the exact label")
+    clean = r.set_node_url(row["id"], url)
+    shown = r._node(r.resolve(row["id"]))
+    return {"label": shown["label"], "url": clean}
 
 
 @server.tool()

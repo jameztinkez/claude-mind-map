@@ -190,7 +190,7 @@
   let view = "map", tableRows = [], tableKey = null, sortKey = "Mentions", sortDir = -1;
   let state = { labels: "top", selected: null, focus: null, height: 720 };
   let highlight = new Set();
-  let topSet = new Set();
+  let hubSet = new Set();        // each cluster's central node: the only titles shown when zoomed out
   let componentOf = new Map();   // node id -> cluster index (connected component), largest first
   let clusters = [];             // arrays of node ids, largest cluster first
   let clusterIndex = -1;         // which cluster is on screen, -1 = all
@@ -238,6 +238,7 @@
     document.getElementById("r-clusters").textContent = cluster
       ? (clusterIndex + 1) + "/" + clusters.length : clusters.length;
     document.getElementById("bfit").style.display = cluster ? "none" : "";
+    if (view !== "table") document.getElementById("status").textContent = statusText();
   }
   // Focus on the selected node's cluster: everything not connected to it leaves the screen.
   function enterCluster(id) {
@@ -252,6 +253,7 @@
     cluster = null;
     clusterIndex = -1;
     applyVisibility();
+    restyle();
     if (refit) graph.zoomToFit(600, 30);
   }
   // Step through clusters (largest first) without selecting anything.
@@ -285,14 +287,35 @@
     const on = highlight.size === 0 || (highlight.has(a) && highlight.has(b));
     return on ? LINK[l.kind].color : DIM_LINK;
   }
-  function computeTop(nodes) {
-    const ents = nodes.filter(n => n.kind === "entity").sort((a, b) => b.val - a.val);
-    topSet = new Set(ents.slice(0, 40).map(n => n.id));
+  // The central node of each cluster: its most-mentioned entity, ties broken by most connections.
+  function computeHubs(data) {
+    const byId = new Map(data.nodes.map(n => [n.id, n]));
+    const degree = new Map();
+    data.links.forEach(l => linkEnds(l).forEach(id => degree.set(id, (degree.get(id) || 0) + 1)));
+    hubSet = new Set();
+    clusters.forEach(ids => {
+      let best = null, bestScore = null;
+      ids.forEach(id => {
+        const n = byId.get(id);
+        const score = [n.kind === "entity" ? 1 : 0, n.val || 0, degree.get(id) || 0];
+        if (!best || score[0] > bestScore[0] || (score[0] === bestScore[0] && (score[1] > bestScore[1]
+            || (score[1] === bestScore[1] && score[2] > bestScore[2])))) { best = id; bestScore = score; }
+      });
+      if (best) hubSet.add(best);
+    });
   }
+  // Auto: zoomed out, only each cluster's hub has a title; inside a cluster, every node has one.
   function labelled(node) {
     if (state.labels === "none") return node.id === state.selected;
     if (state.labels === "all") return true;
-    return topSet.has(node.id) || node.id === state.selected || highlight.has(node.id);
+    if (cluster || clusters.length <= 1) return true;
+    return hubSet.has(node.id) || node.id === state.selected || highlight.has(node.id);
+  }
+  // Zoomed out, each cluster's hub title is drawn at a fixed, readable size on screen.
+  const HUB_PX = 20;
+  function hubTitle(node) {
+    return state.labels !== "none" && !cluster && clusters.length > 1 && hubSet.has(node.id)
+      && node.id !== state.selected;
   }
   function short(label) { return label.length > 40 ? label.slice(0, 39) + "…" : label; }
 
@@ -343,9 +366,21 @@
       sprite.color = dim ? "rgba(247,227,196,0.22)" : (node.id === state.selected ? "#ffffff" : INK);
       sprite.fontFace = FONT;
       sprite.fontWeight = "500";
-      sprite.textHeight = textHeight3(node);
       sprite.backgroundColor = false;
-      sprite.position.set(0, r + sprite.textHeight * 0.9, 0);
+      if (hubTitle(node)) {
+        // Same size on screen at any distance: sized as if 1 unit from the camera, anchored by its bottom edge.
+        const fov = (graph && graph.camera().fov) || 50;
+        const h = el.clientHeight || 600;
+        sprite.fontWeight = "600";
+        sprite.color = dim ? "rgba(247,227,196,0.35)" : "#ffe2bd";
+        sprite.material.sizeAttenuation = false;
+        sprite.textHeight = HUB_PX / h * 2 * Math.tan(fov * Math.PI / 360);
+        sprite.center.set(0.5, 0);
+        sprite.position.set(0, r * 1.2, 0);
+      } else {
+        sprite.textHeight = textHeight3(node);
+        sprite.position.set(0, r + sprite.textHeight * 0.9, 0);
+      }
       sprite.material.depthWrite = false;
       group.add(sprite);
     }
@@ -387,11 +422,12 @@
       ctx.stroke();
     }
     if (labelled(node)) {
-      const size = (10 + Math.min(node.val || 1, 8) * 0.6) / scale;
-      ctx.font = `500 ${size}px ${FONT}`;
+      const hub = hubTitle(node);
+      const size = (hub ? HUB_PX : 10 + Math.min(node.val || 1, 8) * 0.6) / scale;
+      ctx.font = `${hub ? 600 : 500} ${size}px ${FONT}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "top";
-      ctx.fillStyle = node.id === state.selected ? "#ffffff" : INK;
+      ctx.fillStyle = node.id === state.selected ? "#ffffff" : (hub ? "#ffe2bd" : INK);
       ctx.fillText(short(node.label).toUpperCase(), node.x, node.y + r + 2 / scale);
     }
     ctx.globalAlpha = 1;
@@ -448,6 +484,7 @@
         clusterIndex = keepCluster;
         cluster = new Set(clusters[keepCluster]);
         applyVisibility();
+        restyle();
       }
     }
   }
@@ -462,8 +499,8 @@
       });
       if (reused < data.nodes.length / 2) needFit = true;
     }
-    computeTop(data.nodes);
     document.getElementById("r-clusters").textContent = computeComponents(data);
+    computeHubs(data);
     graph.graphData(data);
     document.getElementById("empty").style.display = data.nodes.length ? "none" : "flex";
     if (state.selected && !data.nodes.some(n => n.id === state.selected)) state.selected = null;
@@ -598,8 +635,9 @@
     if (notify) setValue({ event: "view" });
   }
   function statusText() {
-    return (mode === 3 ? "Drag to rotate" : "Drag to pan") +
-      " · click to focus a cluster · ←/→ next cluster · ↑/↓ jump 10 · Esc shows all";
+    return (mode === 3 ? "Drag to rotate" : "Drag to pan") + (cluster
+      ? " · ←/→ next cluster · ↑/↓ jump 10 · Esc shows all"
+      : " · arrows move the view (Shift: further) · click or ‹ › to enter a cluster");
   }
 
   // ---- Full screen and sizing to the screen -----------------------------------
@@ -658,9 +696,35 @@
     setValue({ event: "refresh" });
   };
   const KEYS = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: 10, ArrowDown: -10 };
+  const PAN = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+  // Move the view a fifth of the screen (Shift: half) without changing the zoom or angle.
+  function pan(dx, dy, big) {
+    if (!graph) return;
+    touched = true; needFit = false;
+    const f = big ? 0.5 : 0.2;
+    if (mode === 2) {
+      const c = graph.centerAt(), k = graph.zoom();
+      const w = el.clientWidth / k, h = el.clientHeight / k;
+      graph.centerAt(c.x + dx * w * f, c.y - dy * h * f, 160);
+      return;
+    }
+    const cam = graph.camera(), ctl = graph.controls();
+    const target = ctl.target.clone();
+    const dist = cam.position.distanceTo(target);
+    const viewH = 2 * dist * Math.tan(cam.fov * Math.PI / 360), viewW = viewH * cam.aspect;
+    const right = new V.THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+    const up = new V.THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+    const move = right.multiplyScalar(dx * viewW * f).add(up.multiplyScalar(dy * viewH * f));
+    const pos = cam.position.clone().add(move);
+    graph.cameraPosition({ x: pos.x, y: pos.y, z: pos.z }, target.add(move), 160);
+  }
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { exitCluster(true); return; }
-    if (view === "map" && e.key in KEYS && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); goCluster(KEYS[e.key]); }
+    if (view !== "map" || !(e.key in KEYS) || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    // Inside a cluster the arrows step between clusters; zoomed out they move the view.
+    if (cluster) goCluster(KEYS[e.key]);
+    else pan(PAN[e.key][0], PAN[e.key][1], e.shiftKey);
   });
   document.getElementById("nprev").onclick = () => goCluster(-1);
   document.getElementById("nnext").onclick = () => goCluster(1);

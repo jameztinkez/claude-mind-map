@@ -79,3 +79,82 @@ def test_merge_tool(repo, ids, monkeypatch):
     assert srv.merge_nodes("Kubernetes", "kube") == {"shown_as": "Kubernetes", "aliases": ["kube"]}
     with pytest.raises(Exception):
         srv.merge_nodes("Kubernetes", "nope")
+
+
+def test_set_chat_url(repo):
+    from mindmap.repo import canonical_chat_url
+    u = "0F0F0F0F-1111-2222-3333-444444444444"
+    assert canonical_chat_url(f" https://claude.ai/chat/{u}/?ref=share#top ") == f"https://claude.ai/chat/{u.lower()}"
+    assert canonical_chat_url(f"claude://claude.ai/chat/{u}") == f"https://claude.ai/chat/{u.lower()}"
+    for bad in ("https://evil.example/chat/" + u, "https://claude.ai/chat/not-a-uuid", "javascript:alert(1)"):
+        with pytest.raises(ValueError):
+            canonical_chat_url(bad)
+
+    desk = "desk:aaaaaaaa-0000-0000-0000-000000000001"
+    repo.ensure_chat(desk, "claude-desktop", title="Fabric tools", resolved=False)
+    assert repo.set_chat_url(desk, f"https://claude.ai/chat/{u}") == f"https://claude.ai/chat/{u.lower()}"
+    chat = repo.get_chat(desk)
+    assert chat["resolved"] and chat["url"] == f"https://claude.ai/chat/{u.lower()}"
+
+    # The same link can't go on a second chat, and Claude Code sessions don't take links.
+    other = "desk:aaaaaaaa-0000-0000-0000-000000000002"
+    repo.ensure_chat(other, "claude-desktop", resolved=False)
+    with pytest.raises(ValueError, match="already belongs"):
+        repo.set_chat_url(other, f"https://claude.ai/chat/{u}")
+    repo.ensure_chat(CHAT, "claude-code")
+    with pytest.raises(ValueError):
+        repo.set_chat_url(CHAT, f"https://claude.ai/chat/{u}")
+
+
+def test_recording_with_url_reuses_linked_chat(repo, monkeypatch):
+    import mindmap.server as srv
+    monkeypatch.setattr(srv, "_repo", repo)
+    monkeypatch.setattr(srv, "current_session", lambda: None)
+    u = "0f0f0f0f-1111-2222-3333-444444444444"
+    desk = "desk:aaaaaaaa-0000-0000-0000-000000000001"
+    repo.ensure_chat(desk, "claude-desktop", resolved=False)
+    repo.set_chat_url(desk, f"https://claude.ai/chat/{u}")
+    import asyncio, json
+    res = asyncio.run(srv.server.call_tool("record", {"entities": [{"label": "OneLake", "type": "service"}],
+                                                      "chat_url": f"https://claude.ai/chat/{u}"}))
+    out = res.structured_content if getattr(res, "structured_content", None) else json.loads(res.content[0].text)
+    out = out.get("result", out)
+    assert out["chat_id"] == desk
+    assert repo.get_chat(f"ai:{u}") is None
+
+
+def test_jira_link_rule_learned_and_applied(repo):
+    repo.ensure_chat(CHAT, "claude-code")
+    repo.record(CHAT, [{"label": "PAY-7", "type": "jira"}, {"label": "UTF-8", "type": "topic"}])
+    assert repo.find_node("PAY-7")["url"] is None
+    res = repo.record(CHAT, [{"label": "PAY-12", "type": "jira", "url": "https://acme.atlassian.net/browse/PAY-12"}])
+    # The earlier key in the same project got its link; unrelated key-shaped labels didn't.
+    assert repo.find_node("PAY-7")["url"] == "https://acme.atlassian.net/browse/PAY-7"
+    assert repo.find_node("UTF-8")["url"] is None
+    # New keys in the project get it automatically.
+    repo.record(CHAT, [{"label": "PAY-99", "type": "jira"}])
+    assert repo.find_node("PAY-99")["url"] == "https://acme.atlassian.net/browse/PAY-99"
+    assert "missing_links" not in res.as_dict()
+
+
+def test_missing_links_and_set_node_url(repo):
+    repo.ensure_chat(CHAT, "claude-code")
+    res = repo.record(CHAT, [{"label": "Fabric Lakehouse docs", "type": "doc"},
+                             {"label": "Retry decision", "type": "decision"}])
+    d = res.as_dict()
+    assert d["missing_links"] == ["Fabric Lakehouse docs"] and "Don't guess" in d["missing_links_hint"]
+    nid = repo.find_node("Fabric Lakehouse docs")["id"]
+    assert repo.set_node_url(nid, "https://learn.microsoft.com/fabric/data-engineering/lakehouse-overview?x=1")
+    assert repo.find_node("Fabric Lakehouse docs")["url"].startswith("https://learn.microsoft.com/")
+    with pytest.raises(ValueError):
+        repo.set_node_url(nid, "javascript:alert(1)")
+    with pytest.raises(ValueError):
+        repo.set_node_url(nid, "https://user:pass@example.com/x")
+    assert repo.set_node_url(nid, "") is None
+    assert repo.find_node("Fabric Lakehouse docs")["url"] is None
+    # Links set on an alias go to the shown node.
+    repo.record(CHAT, [{"label": "Lakehouse docs", "type": "doc"}])
+    alias = repo.find_node("Lakehouse docs")["id"]
+    repo.merge_nodes(nid, alias)
+    repo.set_node_url(alias, "https://learn.microsoft.com/fabric/")
+    assert repo.find_node("Fabric Lakehouse docs")["url"] == "https://learn.microsoft.com/fabric/"

@@ -182,7 +182,9 @@ with st.sidebar:
     show_chats = st.toggle("Show chats", value=True,
                            help="Off: entities discussed in the same chats are linked directly.")
     labels = st.radio("Labels", ["top", "all", "none"], horizontal=True,
-                      format_func={"top": "Top 40", "all": "All", "none": "None"}.get)
+                      format_func={"top": "Auto", "all": "All", "none": "None"}.get,
+                      help="Auto: zoomed out, only each cluster's central node has a title; "
+                           "inside a cluster, every node has one.")
     if st.button("Quit", width="stretch", key="quit",
                  help="Stop the mind map server and close this tab"):
         ss.quitting = True
@@ -260,13 +262,19 @@ def link_list(links: list[dict]) -> str:
     return '<div class="refs">' + "".join(rows) + "</div>"
 
 
-def chat_links(chat: dict) -> None:
+def chat_links(chat: dict, where: str) -> None:
     links = chat_open_links(chat)
     if links:
         st.markdown(link_list([{**l, "note": "Claude Desktop" if l["kind"] == "desktop" else "claude.ai website"}
                                for l in links]), unsafe_allow_html=True)
-    else:
-        st.caption("No link yet. It appears once the claude.ai export is imported.")
+        return
+    st.caption("The map doesn't know this chat's address yet, so it can't open it. Paste the chat's "
+               "link below: open the chat on claude.ai in your browser and copy the address bar. "
+               "(Importing your claude.ai export with /mind-map:backfill also adds it.)")
+    with st.form(key=f"link-{where}-{chat['id']}", border=False):
+        url = st.text_input("Chat link", placeholder="https://claude.ai/chat/…", label_visibility="collapsed")
+        if st.form_submit_button("Save link", width="stretch", icon=":material/link:"):
+            apply_edit(lambda r: r.set_chat_url(chat["id"], url), "Link saved · the chat can be opened now")
 
 
 def show_references(refs: list[dict]) -> None:
@@ -306,7 +314,23 @@ def edit_entity(d: dict) -> None:
     alias_ids = sorted((nid for nid in snap.nodes if nid != pid and snap.primary(nid) == pid),
                        key=lambda nid: snap.nodes[nid]["label"].casefold())
 
-    with st.expander("Edit aliases & relationships", icon=":material/edit:"):
+    with st.expander("Edit link, aliases & relationships", icon=":material/edit:",
+                     expanded=bool(ss.get("edit_open") == pid)):
+        # --- Link
+        st.markdown('<div class="panel-head">Link</div>', unsafe_allow_html=True)
+        with st.form(key=f"node-link-{pid}", border=False):
+            url = st.text_input("Web link", value=d["url"] or "", placeholder="https://…",
+                                label_visibility="collapsed")
+            c1, c2 = st.columns(2)
+            save = c1.form_submit_button("Save link", width="stretch", icon=":material/link:")
+            clear = c2.form_submit_button("Remove", width="stretch", disabled=not d["url"])
+            if save:
+                ss.edit_open = pid
+                apply_edit(lambda r: r.set_node_url(pid, url), "Link saved")
+            if clear:
+                ss.edit_open = pid
+                apply_edit(lambda r: r.set_node_url(pid, None), "Link removed")
+
         # --- Aliases
         st.markdown('<div class="panel-head">Aliases</div>', unsafe_allow_html=True)
         if alias_ids:
@@ -397,7 +421,7 @@ def show_entity(node_id: int) -> None:
                 st.write(c["summary"])
             st.caption(f"Updated {c['updated_at'][:10]} · {plural(c['mentions'], 'mention')}"
                        + (f" · {', '.join(c['models'])}" if c.get("models") else ""))
-            chat_links(c)
+            chat_links(c, f"n{d['id']}")
             if st.button("Show this chat", key=f"chat-{c['id']}", width="stretch"):
                 select(f"c:{c['id']}")
                 st.rerun()
@@ -420,7 +444,7 @@ def show_chat(chat_id: str) -> None:
     if c.get("models"):
         meta.append(", ".join(c["models"]))
     st.caption(" · ".join(meta))
-    chat_links(c)
+    chat_links(c, "panel")
     show_references(references(snap, chat=c))
     st.markdown("**Discussed**")
     for e in c["entities"]:
