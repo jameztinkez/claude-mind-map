@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mind map graph</title>
+<style>
+  :root {
+    --surface: #191919;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --border: rgba(255, 255, 255, 0.10);
+  }
+  html, body { margin: 0; padding: 0; background: var(--surface); overflow: hidden;
+               font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #graph { width: 100%; }
+  .tip { background: #0b0b0b; color: var(--text-primary); border: 1px solid var(--border);
+         border-radius: 6px; padding: 6px 8px; font-size: 12px; line-height: 1.4; max-width: 320px; }
+  .tip .meta { color: var(--text-secondary); }
+  .tip .sw { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  #hint { position: absolute; left: 10px; bottom: 8px; color: var(--text-secondary); font-size: 11px;
+          pointer-events: none; }
+  #empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+           color: var(--text-secondary); font-size: 14px; text-align: center; padding: 24px; }
+</style>
+</head>
+<body>
+<div id="graph"></div>
+<div id="hint">Drag to rotate · scroll to zoom · click to select · ⌘/Ctrl-click to open link</div>
+<div id="empty">Nothing to show yet.<br>Record something with the mind-map tools, or widen the filters.</div>
+<script src="vendor.js"></script>
+<script>
+(function () {
+  "use strict";
+  const { ForceGraph3D, SpriteText, THREE, forceX, forceY, forceZ } = window.MindMapVendor;
+
+  // ---- Streamlit component protocol (no npm runtime needed) ----------------
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data || {}), "*");
+  }
+  function setValue(value) { send("streamlit:setComponentValue", { value: value, dataType: "json" }); }
+  function setHeight(h) { send("streamlit:setFrameHeight", { height: h }); }
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, c =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function safeUrl(u) { return typeof u === "string" && /^https?:\/\//i.test(u) ? u : null; }
+
+  // ---- Graph ---------------------------------------------------------------
+  const el = document.getElementById("graph");
+  let graph = null;
+  let state = { dataKey: null, dims: 3, labels: "top", selected: null, focus: null, height: 720 };
+  let highlight = new Set();
+  let needFit = true;
+  const geo = {
+    sphere: new THREE.SphereGeometry(1, 20, 14),
+    box: new THREE.BoxGeometry(1.5, 1.5, 1.5),
+  };
+  const materials = new Map();  // color -> {full, dim}
+
+  function material(color, dim) {
+    if (!materials.has(color)) {
+      materials.set(color, {
+        full: new THREE.MeshLambertMaterial({ color: color, transparent: true, opacity: 0.95 }),
+        dim: new THREE.MeshLambertMaterial({ color: color, transparent: true, opacity: 0.15 }),
+      });
+    }
+    return materials.get(color)[dim ? "dim" : "full"];
+  }
+
+  function radius(node) { return 2 + 1.6 * Math.sqrt(node.val || 1); }
+
+  function labelled(node, topSet) {
+    if (state.labels === "none") return node.id === state.selected;
+    if (state.labels === "all") return true;
+    return topSet.has(node.id) || node.id === state.selected || highlight.has(node.id);
+  }
+
+  let topSet = new Set();
+  function computeTop(nodes) {
+    const ents = nodes.filter(n => n.kind === "entity").sort((a, b) => b.val - a.val);
+    topSet = new Set(ents.slice(0, 40).map(n => n.id));
+  }
+
+  function nodeObject(node) {
+    const dim = highlight.size > 0 && !highlight.has(node.id);
+    const group = new THREE.Group();
+    const r = radius(node);
+    const mesh = new THREE.Mesh(node.kind === "chat" ? geo.box : geo.sphere, material(node.color, dim));
+    mesh.scale.setScalar(node.kind === "chat" ? r * 0.8 : r);
+    group.add(mesh);
+    if (labelled(node, topSet)) {
+      const text = node.label.length > 40 ? node.label.slice(0, 39) + "…" : node.label;
+      const sprite = new SpriteText(text);
+      sprite.color = dim ? "rgba(239,239,239,0.25)" : "#efefef";   // text ink, never series colour
+      sprite.fontFace = "system-ui, -apple-system, Segoe UI, sans-serif";
+      sprite.textHeight = node.kind === "chat" ? 2.6 : Math.min(3 + node.val * 0.45, 7);
+      sprite.backgroundColor = false;
+      sprite.position.set(0, r + sprite.textHeight * 0.9, 0);
+      sprite.material.depthWrite = false;
+      group.add(sprite);
+    }
+    return group;
+  }
+
+  function tooltip(node) {
+    const meta = node.kind === "chat"
+      ? esc((node.source || "") + (node.url ? " · has link" : ""))
+      : esc(node.type) + " · " + node.mentions + " mention" + (node.mentions === 1 ? "" : "s") +
+        " in " + node.chats + " chat" + (node.chats === 1 ? "" : "s");
+    return '<div class="tip"><div><span class="sw" style="background:' + esc(node.color) + '"></span>' +
+      "<b>" + esc(node.label) + "</b></div><div class=meta>" + meta + "</div>" +
+      (node.summary ? "<div>" + esc(node.summary) + "</div>" : "") + "</div>";
+  }
+
+  const LINK = {
+    relation: { color: "#9c9c9c", width: l => 0.6 + Math.min(Math.log2(1 + l.weight), 3) * 0.5 },
+    mention: { color: "#474747", width: () => 0.3 },
+    co: { color: "#474747", width: l => 0.3 + Math.min(l.weight, 5) * 0.15 },
+  };
+  function linkEnds(l) {
+    return [typeof l.source === "object" ? l.source.id : l.source,
+            typeof l.target === "object" ? l.target.id : l.target];
+  }
+
+  function neighbours(id) {
+    const s = new Set([id]);
+    graph.graphData().links.forEach(l => {
+      const [a, b] = linkEnds(l);
+      if (a === id) s.add(b);
+      if (b === id) s.add(a);
+    });
+    return s;
+  }
+
+  function refreshStyles() {
+    graph.nodeThreeObject(graph.nodeThreeObject())
+         .linkColor(graph.linkColor())
+         .linkWidth(graph.linkWidth());
+  }
+
+  function select(id, fly) {
+    state.selected = id;
+    highlight = id ? neighbours(id) : new Set();
+    refreshStyles();
+    if (id && fly) flyTo(id);
+  }
+
+  function flyTo(id) {
+    const node = graph.graphData().nodes.find(n => n.id === id);
+    if (!node || node.x === undefined) return;
+    const dist = 200;
+    const len = Math.hypot(node.x, node.y, node.z || 0) || 1;
+    const ratio = 1 + dist / len;
+    graph.cameraPosition(
+      { x: node.x * ratio, y: node.y * ratio, z: (node.z || 0) * ratio + (state.dims === 2 ? dist : 0) },
+      node, 900);
+  }
+
+  function create() {
+    graph = ForceGraph3D({ controlType: "orbit" })(el)
+      .backgroundColor("#191919")
+      .showNavInfo(false)
+      .nodeId("id")
+      .nodeThreeObject(nodeObject)
+      .nodeLabel(tooltip)
+      .linkLabel(l => l.label ? '<div class="tip">' + esc(l.label) + "</div>" : "")
+      .linkColor(l => {
+        const [a, b] = linkEnds(l);
+        const on = highlight.size === 0 || (highlight.has(a) && highlight.has(b));
+        return on ? LINK[l.kind].color : "#262626";
+      })
+      .linkOpacity(0.7)
+      .linkWidth(l => LINK[l.kind].width(l))
+      .linkDirectionalArrowLength(l => l.kind === "relation" ? 3 : 0)
+      .linkDirectionalArrowRelPos(1)
+      .linkDirectionalArrowColor(() => "#9c9c9c")
+      .onNodeClick((node, event) => {
+        const url = safeUrl(node.url);
+        if (url && (event.metaKey || event.ctrlKey)) {
+          window.open(url, "_blank", "noopener,noreferrer");
+          return;
+        }
+        select(node.id, true);
+        setValue({ selected: node.id, t: Date.now() });
+      })
+      .onBackgroundClick(() => {
+        select(null, false);
+        setValue({ selected: null, t: Date.now() });
+      });
+    // Lay out before the first frame, then settle briefly, so the map opens framed.
+    graph.warmupTicks(80).cooldownTime(2500).onEngineStop(() => {
+      if (needFit) { needFit = false; graph.zoomToFit(600, 30); }
+    });
+    graph.d3Force("charge").strength(-60);
+    // Gentle pull to the centre so separate clusters (unrelated chats) stay in view.
+    graph.d3Force("x", forceX(0).strength(0.04)).d3Force("y", forceY(0).strength(0.04))
+         .d3Force("z", forceZ(0).strength(0.04));
+    graph.d3Force("link").distance(l => l.kind === "mention" ? 45 : 30);
+  }
+
+  // Exposed for debugging from the browser console.
+  window.mindMap = { get graph() { return graph; }, state: () => state, select: (id) => { select(id, true); setValue({ selected: id, t: Date.now() }); } };
+
+  function render(args) {
+    const height = args.height || 720;
+    if (!graph) create();
+    if (height !== state.height || !el.dataset.sized) {
+      state.height = height;
+      el.dataset.sized = "1";
+      graph.width(el.clientWidth || window.innerWidth).height(height);
+      setHeight(height);
+    }
+    let restyle = false;
+    if (args.data_key !== state.dataKey) {
+      // Keep positions of nodes that survive, so filter changes don't re-scramble the map.
+      const old = new Map(graph.graphData().nodes.map(n => [n.id, n]));
+      const data = JSON.parse(args.graph);
+      let reused = 0;
+      data.nodes.forEach(n => {
+        const o = old.get(n.id);
+        if (o) { n.x = o.x; n.y = o.y; n.z = o.z; n.vx = o.vx; n.vy = o.vy; n.vz = o.vz; reused++; }
+      });
+      // Re-frame the camera when most of what is shown is new (first load, big filter change).
+      if (reused < data.nodes.length / 2) needFit = true;
+      computeTop(data.nodes);
+      graph.graphData(data);
+      state.dataKey = args.data_key;
+      document.getElementById("empty").style.display = data.nodes.length ? "none" : "flex";
+      if (state.selected && !data.nodes.some(n => n.id === state.selected)) state.selected = null;
+      restyle = true;
+    }
+    if (args.dims !== state.dims) {
+      state.dims = args.dims;
+      graph.numDimensions(args.dims);
+      needFit = true;
+    }
+    if (args.labels !== state.labels) { state.labels = args.labels; restyle = true; }
+    if ((args.selected || null) !== state.selected) {
+      select(args.selected || null, !!args.selected);
+      restyle = false;
+    } else if (restyle) {
+      highlight = state.selected ? neighbours(state.selected) : new Set();
+      refreshStyles();
+    }
+    if (args.focus && args.focus !== state.focus) {
+      state.focus = args.focus;
+      setTimeout(() => flyTo(args.focus), 300);
+    }
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "streamlit:render") render(event.data.args || {});
+  });
+  window.addEventListener("resize", () => { if (graph) graph.width(el.clientWidth || window.innerWidth); });
+  send("streamlit:componentReady", { apiVersion: 1 });
+})();
+</script>
+</body>
+</html>

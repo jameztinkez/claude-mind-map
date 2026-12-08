@@ -1,6 +1,7 @@
 """Plugin launcher: keeps a private virtualenv up to date and starts the MCP server.
 
     python3 scripts/launch.py mcp         # (default) run the MCP server over stdio
+    python3 scripts/launch.py app [port]  # run the Streamlit mind map on http://localhost:<port>
     python3 scripts/launch.py bootstrap   # just create/update the virtualenv
 
 Runs under whatever ``python3`` is on PATH (standard library only), then finds a
@@ -60,22 +61,32 @@ def venv_python(venv: Path) -> Path:
     return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def stamp_for(python: str) -> str:
-    h = hashlib.sha256((ROOT / "requirements.txt").read_bytes())
+def requirement_files(with_app: bool) -> list[Path]:
+    files = [ROOT / "requirements.txt"]
+    if with_app:
+        files.append(ROOT / "requirements-app.txt")
+    return files
+
+
+def stamp_for(python: str, files: list[Path]) -> str:
+    h = hashlib.sha256()
+    for f in files:
+        h.update(f.read_bytes())
     h.update(repr(python_version(python)).encode())
     return h.hexdigest()
 
 
-def ensure_venv() -> Path:
+def ensure_venv(with_app: bool = False) -> Path:
     home = home_dir()
     home.mkdir(parents=True, exist_ok=True)
     os.chmod(home, 0o700)
     venv = home / "venv"
-    stamp_file = venv / ".mind-map-stamp"
+    files = requirement_files(with_app)
+    stamp_file = venv / (".mind-map-stamp-app" if with_app else ".mind-map-stamp")
     py = venv_python(venv)
 
     def current() -> bool:
-        return py.exists() and stamp_file.exists() and stamp_file.read_text() == stamp_for(str(py))
+        return py.exists() and stamp_file.exists() and stamp_file.read_text() == stamp_for(str(py), files)
 
     if current():
         return py
@@ -87,23 +98,54 @@ def ensure_venv() -> Path:
             base = find_python()
             log(f"creating virtualenv with {base}")
             subprocess.run([base, "-m", "venv", str(venv)], check=True, stdout=sys.stderr)
-        log("installing dependencies (first run only)")
-        subprocess.run([str(py), "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-                        "-r", str(ROOT / "requirements.txt")], check=True, stdout=sys.stderr)
-        stamp_file.write_text(stamp_for(str(py)))
+        log("installing dependencies" + (" for the app" if with_app else "") + " (first run only)")
+        cmd = [str(py), "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
+        for f in files:
+            cmd += ["-r", str(f)]
+        subprocess.run(cmd, check=True, stdout=sys.stderr)
+        stamp_file.write_text(stamp_for(str(py), files))
     return py
+
+
+def run_env() -> dict:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT / "src"), env.get("PYTHONPATH")]))
+    return env
 
 
 def main(argv: list[str]) -> None:
     mode = argv[1] if len(argv) > 1 else "mcp"
-    py = ensure_venv()
     if mode == "bootstrap":
+        ensure_venv()
         return
-    if mode != "mcp":
-        raise SystemExit(f"[mind-map] unknown mode {mode!r}")
-    env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT / "src"), env.get("PYTHONPATH")]))
-    os.execve(str(py), [str(py), "-m", "mindmap.server"], env)
+    if mode == "mcp":
+        py = ensure_venv()
+        os.execve(str(py), [str(py), "-m", "mindmap.server"], run_env())
+    if mode == "app":
+        port = argv[2] if len(argv) > 2 else os.environ.get("MINDMAP_PORT", "8501")
+        if not port.isdigit():
+            raise SystemExit("[mind-map] port must be a number")
+        py = ensure_venv(with_app=True)
+        app = ROOT / "src" / "mindmap" / "app" / "main.py"
+        if os.environ.get("MINDMAP_NO_BROWSER") != "1":
+            # Headless mode (below) skips Streamlit's interactive first-run prompt,
+            # so open the browser ourselves once the server has had a moment to start.
+            url = f"http://localhost:{port}"
+            subprocess.Popen([sys.executable, "-c", f"import time, webbrowser; time.sleep(3); webbrowser.open({url!r})"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        log(f"starting the mind map at http://localhost:{port}")
+        os.execve(str(py), [
+            str(py), "-m", "streamlit", "run", str(app),
+            "--server.address", "127.0.0.1",          # local only
+            "--server.port", port,
+            "--server.headless", "true",
+            "--browser.serverAddress", "localhost",
+            "--browser.gatherUsageStats", "false",
+            "--server.fileWatcherType", "none",
+            "--theme.base", "dark",
+        ], run_env())
+    raise SystemExit(f"[mind-map] unknown mode {mode!r} (use mcp, app or bootstrap)")
 
 
 if __name__ == "__main__":

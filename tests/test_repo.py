@@ -146,3 +146,16 @@ def test_db_file_permissions(repo):
         f = repo.path.with_name(repo.path.name + suffix)
         assert oct(f.stat().st_mode & 0o777) == "0o600", suffix
     assert oct(repo.path.parent.stat().st_mode & 0o777) == "0o700"
+
+
+def test_foreign_host_refused(tmp_path, monkeypatch):
+    from mindmap import db
+    from mindmap.repo import Repo
+    path = tmp_path / "graph.db"
+    Repo(path).close()
+    assert (tmp_path / "graph.db.host").read_text().strip() == db._host_id()
+    monkeypatch.setattr(db, "_host_id", lambda: "Linux-VM")
+    with pytest.raises(db.ForeignHostError):
+        Repo(path)
+    monkeypatch.setenv("MINDMAP_ALLOW_FOREIGN_HOST", "1")
+    Repo(path).close()

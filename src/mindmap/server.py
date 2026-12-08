@@ -10,7 +10,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
-from .repo import CHAT_ID_RE, Repo
+from .repo import CHAT_ID_RE, Repo, chat_id_from_url
 from .session import current_session, default_source
 
 INSTRUCTIONS = """\
@@ -29,7 +29,9 @@ Never record credentials: no tokens, API keys, passwords, secrets or signed
 URLs, as labels, summaries or URLs. The server rejects them anyway.
 
 Outside Claude Code, the first call returns a `chat_id`; pass it to every later
-call in the same conversation.
+call in the same conversation. If you know this conversation's own claude.ai
+link (https://claude.ai/chat/<id> or https://claude.ai/code/session_<id>), pass
+it as `chat_url` so the chat can be reopened from the mind map.
 """
 
 server = MCPServer("mind-map", instructions=INSTRUCTIONS)
@@ -72,8 +74,13 @@ class Relation(BaseModel):
 
 
 def _resolve_chat(chat_id: str | None, chat_title: str | None, model: str | None,
-                  rejected: list[dict]) -> str:
-    """Return the chat id for this call, creating the chat row if needed."""
+                  rejected: list[dict], chat_url: str | None = None) -> str:
+    """Return the chat id for this call, creating the chat row if needed.
+
+    Order: the Claude Code session; else an explicit ``chat_id`` (a ``chat_url``
+    alongside it links that chat); else a ``chat_url`` (``ai:<id>``); else a new
+    unresolved Desktop chat.
+    """
     r = repo()
     session = current_session()
     if session and not chat_id:
@@ -81,14 +88,20 @@ def _resolve_chat(chat_id: str | None, chat_title: str | None, model: str | None
                       project=session.project, title=chat_title, model=model,
                       resume_cmd=session.resume_cmd, rejected=rejected)
         return session.chat_id
+    url_chat_id = chat_id_from_url(chat_url) if chat_url else None
     if chat_id:
         if not CHAT_ID_RE.match(chat_id):
             raise ValueError("chat_id is not valid; omit it to start a new chat record")
         existing = r.get_chat(chat_id)
         source = existing["source"] if existing else default_source()
-        r.ensure_chat(chat_id, source, title=chat_title, model=model,
-                      resolved=bool(existing and existing["resolved"]), rejected=rejected)
+        r.ensure_chat(chat_id, source, title=chat_title, model=model, url=chat_url,
+                      resolved=bool(chat_url) or bool(existing and existing["resolved"]), rejected=rejected)
         return chat_id
+    if url_chat_id:
+        existing = r.get_chat(url_chat_id)
+        r.ensure_chat(url_chat_id, existing["source"] if existing else "claude-ai", title=chat_title,
+                      model=model, url=chat_url, resolved=True, rejected=rejected)
+        return url_chat_id
     new_id = f"desk:{uuid.uuid4()}"
     r.ensure_chat(new_id, default_source(), title=chat_title, model=model, resolved=False, rejected=rejected)
     return new_id
@@ -102,6 +115,7 @@ def record(
     chat_title: str | None = None,
     model: str | None = None,
     chat_id: str | None = None,
+    chat_url: str | None = None,
 ) -> dict:
     """Record entities discussed in this conversation and relationships between them.
 
@@ -109,10 +123,11 @@ def record(
     decisions...). Safe to call repeatedly: existing labels are reused and
     mention counts increase. `model` is your model id. `chat_title` is a short
     title for the conversation. Outside Claude Code, pass the `chat_id` returned
-    by your first call.
+    by your first call, and `chat_url` (this conversation's own claude.ai link)
+    if you know it.
     """
     rejected: list[dict] = []
-    cid = _resolve_chat(chat_id, chat_title, model, rejected)
+    cid = _resolve_chat(chat_id, chat_title, model, rejected, chat_url)
     result = repo().record(
         cid,
         [e.model_dump() for e in entities],
@@ -151,13 +166,14 @@ def summarise_chat(
     title: str | None = None,
     model: str | None = None,
     chat_id: str | None = None,
+    chat_url: str | None = None,
 ) -> dict:
     """Set a one or two sentence summary (and optional title) for this conversation.
 
     Call near the end of a conversation, or when its focus becomes clear.
     """
     rejected: list[dict] = []
-    cid = _resolve_chat(chat_id, title, model, rejected)
+    cid = _resolve_chat(chat_id, title, model, rejected, chat_url)
     out = repo().set_chat_summary(cid, summary, title).as_dict()
     out["rejected"] = rejected + out["rejected"]
     return out

@@ -8,7 +8,8 @@ See [DESIGN.md](DESIGN.md) for the full design.
 
 - **Phase 1** (done): storage, secret guard and the MCP server.
 - **Phase 2** (done): the Claude Code plugin, with the skill, the `/mind-map:record` command and session hooks.
-- Still to come: the Streamlit UI, importers, alias merging and Claude Desktop chat.
+- **Phase 3** (done): the Streamlit 3D mind map.
+- Still to come: importers, alias merging and tuning for Claude Desktop chat.
 
 ## Install the plugin
 
@@ -42,6 +43,23 @@ On first start, the server creates a private virtualenv in `~/.claude-mind-map/v
 | SessionEnd hook | Marks the session and its chat as ended |
 
 **How the session is detected:** the hooks and the MCP server both walk up their process tree to the Claude Code process. The SessionStart hook writes `~/.claude-mind-map/sessions/<claude pid>.json`, and the server reads it. This keeps the session id correct after `/clear` and `/resume`. If the file is missing, the server falls back to `CLAUDE_CODE_SESSION_ID`.
+
+## The mind map app
+
+Start it from a terminal:
+
+```bash
+python3 scripts/launch.py app
+```
+
+Or run `/mind-map:open` in Claude Code. It serves on http://localhost:8501, bound to localhost only, and opens your browser. The first run installs Streamlit into the private virtualenv. Pass a port to use a different one, e.g. `python3 scripts/launch.py app 8600`.
+
+- **3D force graph** (with a 2D option). Node size grows with the number of mentions. Chats are white cubes.
+- **Colour** shows a type family: blue for work items, orange for systems and code, green for topics and decisions, grey for other types. A network graph can put any two nodes side by side, and only three hues stay distinguishable across all pairs (checked with the dataviz palette validator). Labels, the legend, tooltips and the table view show each node's exact type.
+- **Clicking a node** flies the camera to it, highlights its neighbours and opens its details: summary, link, aliases, relationships and conversations. ⌘/Ctrl-click opens the node's URL directly.
+- **Opening conversations:** claude.ai chats open by URL. Claude Code sessions show their `claude --resume` command, and on macOS there's a **Resume in Terminal** button.
+- **Filters:** source, type, project, model, date range and minimum mentions. You can also search, hide chats (entities discussed together are then linked directly) and switch to a table view.
+- **Works offline:** the graph library is bundled locally in `src/mindmap/app/component/vendor.js`. To rebuild it, run `npm install && npm run build` in `tools/vendor`.
 
 ## Claude Desktop chat
 

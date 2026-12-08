@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import sqlite3
 from pathlib import Path
 
@@ -99,9 +100,43 @@ CREATE TABLE IF NOT EXISTS guard_log (
 """
 
 
+class ForeignHostError(RuntimeError):
+    """The database belongs to a different operating system (e.g. a Linux VM over a folder mount)."""
+
+
+def _host_id() -> str:
+    return platform.system()
+
+
+def check_host(path: Path) -> None:
+    """Refuse to open the database from a different OS than the one that owns it.
+
+    SQLite WAL coordinates readers and writers through shared memory (the -shm
+    file). That does not work across a VM's folder mount, so a Linux VM opening
+    a macOS-owned database while the Mac side has it open can corrupt it. The
+    owner OS is kept in a sidecar file, checked before SQLite touches anything.
+    Set MINDMAP_ALLOW_FOREIGN_HOST=1 to override (only when nothing else has the
+    database open).
+    """
+    marker = path.with_name(path.name + ".host")
+    try:
+        owner = marker.read_text().strip()
+    except FileNotFoundError:
+        owner = ""
+    if owner and owner != _host_id() and os.environ.get("MINDMAP_ALLOW_FOREIGN_HOST") != "1":
+        raise ForeignHostError(
+            f"The mind-map database belongs to {owner} and this is {_host_id()}. Opening it across "
+            "a VM or network mount can corrupt it. Record through the mind-map MCP server instead."
+        )
+    if not owner:
+        marker.write_text(_host_id() + "\n")
+        os.chmod(marker, 0o600)
+
+
 def connect(path: Path) -> sqlite3.Connection:
     """Open (creating if needed) the database with WAL and foreign keys on."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    check_host(path)
     try:
         os.chmod(path.parent, 0o700)
     except OSError:

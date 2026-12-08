@@ -93,3 +93,30 @@ def test_secret_rejected_via_tool(server_repo, monkeypatch):
     out = call("record", entities=[{"label": token, "type": "topic"}], chat_title=f"use {token}")
     assert out["created"] == []
     assert {r["where"] for r in out["rejected"]} == {"chat.title", "entities[0]"}
+
+
+def test_chat_url_links_chat(server_repo):
+    url = "https://claude.ai/code/session_016zfw7QEG195fw3JjosEL15"
+    out = call("record", entities=[{"label": "Pixel 9", "type": "device"}], chat_url=url)
+    assert out["chat_id"] == "ai:016zfw7QEG195fw3JjosEL15"
+    chat = server_repo.get_chat(out["chat_id"])
+    assert chat["url"] == url and chat["resolved"] and chat["source"] == "claude-ai"
+
+    uuid_url = "https://claude.ai/chat/123e4567-e89b-12d3-a456-426614174000"
+    assert call("record", entities=[], chat_url=uuid_url)["chat_id"] == "ai:123e4567-e89b-12d3-a456-426614174000"
+
+
+def test_chat_url_resolves_desktop_chat(server_repo):
+    cid = call("record", entities=[{"label": "A", "type": "topic"}])["chat_id"]
+    assert server_repo.get_chat(cid)["resolved"] is False
+    url = "https://claude.ai/chat/123e4567-e89b-12d3-a456-426614174000"
+    call("summarise_chat", summary="Did a thing", chat_id=cid, chat_url=url)
+    chat = server_repo.get_chat(cid)
+    assert chat["resolved"] is True and chat["url"] == url
+
+
+@pytest.mark.parametrize("url", ["https://evil.example/chat/x", "https://claude.ai/settings",
+                                 "http://claude.ai/chat/123e4567-e89b-12d3-a456-426614174000"])
+def test_bad_chat_url(server_repo, url):
+    with pytest.raises(Exception):
+        call("record", entities=[], chat_url=url)

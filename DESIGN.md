@@ -74,6 +74,10 @@ A write is rejected or cleaned when it contains:
 
 Rejected writes are dropped and counted, never stored.
 
+## Single-host database
+
+SQLite WAL coordinates through shared memory (`-shm`), and that doesn't work across a VM folder mount. A sidecar file, `graph.db.host`, records which OS owns the database, and any other OS is refused before SQLite opens it. All writes go through the MCP server. This guards against cases like a cloud chat writing through a Linux VM.
+
 ## Streamlit UI
 
 - **Graph**: [3d-force-graph](https://github.com/vasturiano/3d-force-graph) embedded as a component, with a 2D toggle.
@@ -90,7 +94,7 @@ Rejected writes are dropped and counted, never stored.
 
 1. ✅ **Core**: schema, repository layer, secret guard, and the MCP server with `record` and `search`. Verify the session ID is available.
 2. ✅ **Skill and hook**: packaged as a plugin; try it out in real Claude Code sessions.
-3. **Streamlit app**: 3D graph, colours, click-through, filters.
-4. **Importers**: backfill Claude Code transcripts, the claude.ai export, and reconciliation.
+3. ✅ **Streamlit app**: 3D graph, colours, click-through, filters.
+4. **Importers**: backfill Claude Code transcripts, the claude.ai export, and reconciliation. Accept both `claude.ai/chat/<uuid>` and `claude.ai/code/session_<id>` links; record tools already take a `chat_url`.
 5. **Aliases and similarity**: the merge UI and chat↔chat similarity.
 6. 🟡 **Claude Desktop chat** (server registered; skill tuning still to do): register the MCP server there and tune the skill for chat use.

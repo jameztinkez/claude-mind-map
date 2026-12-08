@@ -70,6 +70,12 @@ Use a `weight` above 1 (up to 10) for strong, central links.
   sentences on what was done or decided.
 - In Claude Code the conversation is detected for you. Anywhere else, the first
   call returns a `chat_id`: pass it on every later call.
+- If you know this conversation's own claude.ai link (`https://claude.ai/chat/<id>`
+  or `https://claude.ai/code/session_<id>`), pass it as `chat_url`. Then the chat
+  can be reopened from the mind map.
+- Only ever write through these tools. Never open `~/.claude-mind-map/graph.db`
+  directly, for example from a VM or a script. It can corrupt the database, and
+  it skips the secret guard. If the tools aren't available, tell the user.
 
 ## Recalling past work
 

@@ -10,6 +10,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+app = ["streamlit>=1.40,<2"]
 
 [project.scripts]
 mindmap-mcp = "mindmap.server:main"
@@ -20,6 +21,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"mindmap.app" = ["component/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

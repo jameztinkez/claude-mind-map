@@ -1,0 +1,2 @@
+# Extra dependencies for the Streamlit UI (installed on first `launch.py app`).
+streamlit>=1.40,<2

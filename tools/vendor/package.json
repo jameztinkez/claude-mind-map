@@ -1,0 +1,14 @@
+{
+  "name": "mind-map-vendor",
+  "private": true,
+  "description": "Builds the single local JS bundle used by the graph component (no CDN at runtime).",
+  "scripts": {
+    "build": "esbuild entry.js --bundle --minify --format=iife --global-name=MindMapVendor --legal-comments=eof --outfile=../../src/mindmap/app/component/vendor.js"
+  },
+  "devDependencies": {
+    "3d-force-graph": "^1.77.0",
+    "three": "^0.187.0",
+    "three-spritetext": "^1.9.0",
+    "esbuild": "^0.25.0"
+  }
+}

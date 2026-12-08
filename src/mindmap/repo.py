@@ -22,6 +22,20 @@ from .config import db_path
 from .db import connect
 
 CHAT_ID_RE = re.compile(r"^(cc|desk|ai):[A-Za-z0-9\-]{8,64}$")
+# A conversation's own claude.ai link: a chat, or a Claude Code on the web session.
+CHAT_URL_RE = re.compile(
+    r"^https://claude\.ai/(?:chat/(?P<uuid>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+    r"|code/session_(?P<session>[A-Za-z0-9]{8,60}))/?$"
+)
+
+
+def chat_id_from_url(url: str) -> str:
+    """``ai:<id>`` for a claude.ai chat or session URL; ValueError otherwise."""
+    m = CHAT_URL_RE.match(url.strip()) if isinstance(url, str) else None
+    if not m:
+        raise ValueError("chat_url must be this conversation's https://claude.ai/chat/<id> "
+                         "or https://claude.ai/code/session_<id> link")
+    return f"ai:{m.group('uuid') or m.group('session')}"
 SOURCES = {"claude-code", "claude-desktop", "claude-ai"}
 
 
@@ -113,9 +127,10 @@ class Repo:
         self.conn.execute(
             """UPDATE chats SET updated_at = ?, models = ?,
                    title = COALESCE(?, title), url = COALESCE(?, url),
+                   resolved = CASE WHEN ? IS NOT NULL THEN 1 ELSE resolved END,
                    resume_cmd = COALESCE(?, resume_cmd), project = COALESCE(?, project)
                WHERE id = ?""",
-            (ts, json.dumps(models), title, url, resume_cmd, project, chat_id),
+            (ts, json.dumps(models), title, url, url, resume_cmd, project, chat_id),
         )
 
     def set_chat_summary(self, chat_id: str, summary: str, title: str | None = None) -> RecordResult:

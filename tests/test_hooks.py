@@ -107,3 +107,11 @@ def test_plugin_manifest_points_at_real_files():
     for event in ("SessionStart", "SessionEnd"):
         cmd = hooks_cfg["hooks"][event][0]["hooks"][0]["command"]
         assert "${CLAUDE_PLUGIN_ROOT}/hooks/run.py" in cmd
+
+
+def test_app_requirements_match_pyproject():
+    import tomllib
+    extra = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]["app"]
+    reqs = [l.strip() for l in (ROOT / "requirements-app.txt").read_text().splitlines()
+            if l.strip() and not l.startswith("#")]
+    assert sorted(extra) == sorted(reqs)
