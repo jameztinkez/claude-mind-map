@@ -55,7 +55,7 @@ mentions(chat_id, node_id, weight, first_seen)        -- chat ↔ keyword
 edges(src_node, dst_node, relation, weight, chat_id)  -- keyword ↔ keyword (Claude-decided)
 ```
 
-- Chat↔chat similarity is calculated from shared mentions.
+- Chat↔chat similarity is calculated from shared mentions (`similarity.py`). Each chat is a vector of the entities it mentions, weighted by `(1 + log count) × idf`, so rarer entities count more. The score is 0.6 × the cosine of those vectors plus 0.4 × the cosine of vectors expanded to related entities at 0.35 of their weight. Pairs below 0.10 aren't called similar, and the map links each chat to at most its 3 closest chats.
 - Aliases: `alias_of` points at the primary node. Queries and the UI resolve to the primary.
 
 ## Secret guard (server-side, applied to every write)
@@ -96,5 +96,5 @@ SQLite WAL coordinates through shared memory (`-shm`), and that doesn't work acr
 2. ✅ **Skill and hook**: packaged as a plugin; try it out in real Claude Code sessions.
 3. ✅ **Streamlit app**: 3D graph, colours, click-through, filters.
 4. ✅ **Importers**: backfill Claude Code transcripts, the claude.ai export, and reconciliation. Accept both `claude.ai/chat/<uuid>` and `claude.ai/code/session_<id>` links; record tools already take a `chat_url`.
-5. **Aliases and similarity**: the merge UI and chat↔chat similarity. The merge UI and relationship editing are done; chat↔chat similarity is not.
+5. ✅ **Aliases and similarity**: the merge UI, relationship editing and chat↔chat similarity.
 6. 🟡 **Claude Desktop chat** (server registered; skill tuning still to do): register the MCP server there and tune the skill for chat use.

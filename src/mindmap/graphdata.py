@@ -93,6 +93,7 @@ class Filters:
     until: date | None = None
     min_mentions: int = 1
     show_chats: bool = True
+    show_similar: bool = True
 
 
 @dataclass
@@ -214,6 +215,13 @@ def build_graph(snap: Snapshot, f: Filters) -> dict:
             if pid in kept_entities:
                 links.append({"source": f"c:{cid}", "target": f"n:{pid}", "kind": "mention",
                               "label": "", "weight": count})
+        if f.show_similar and len(used_chats) > 1:
+            from .similarity import similarity_links   # imports this module
+            for s in similarity_links(snap, used_chats):
+                why = s["shared"][:3] or s["via_related"][:3]
+                note = ("shared: " if s["shared"] else "linked through: ") + ", ".join(why)
+                links.append({"source": f"c:{s['a']}", "target": f"c:{s['b']}", "kind": "similar",
+                              "label": f"{round(s['score'] * 100)}% similar · {note}", "weight": s["score"]})
     else:
         # Without chat nodes, link entities discussed in the same chats.
         related = {frozenset(k) for k in merged}

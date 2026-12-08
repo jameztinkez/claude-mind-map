@@ -10,7 +10,12 @@ what goes in it, from the conversation's context. The graph is only as good as
 what you record, so record as you go rather than only at the end.
 
 Tools (from the `mind-map` MCP server): `record`, `search`, `related`,
-`summarise_chat`, `status`.
+`similar_chats`, `set_link`, `trim_node`, `summarise_chat`, `status`.
+
+Use `trim_node` only when the user asks to trim or remove something from the
+map. A trimmed entity can come back, but not reconnected to what it was linked
+to when trimmed. If `record` notes a skip because the user trimmed it, accept
+that; don't try to restore the link under another name.
 
 ## When to record
 
@@ -99,6 +104,12 @@ When the user asks about earlier work, call `related` with the entity's label.
 It returns linked entities, past conversations (with a `url` or a `resume_cmd`
 to reopen them) and entities often discussed alongside it. Use `search` when you
 don't know the exact label.
+
+When the user asks whether they've discussed something like the current
+conversation before, call `similar_chats` (in Claude Code it defaults to this
+session; elsewhere pass the `chat_id`). It ranks past chats by the entities they
+share, with a score from 0 to 1 and links to reopen them. Mention a strong match
+(roughly 0.3 or more) when it would save the user repeating earlier work.
 
 ## Never record secrets
 

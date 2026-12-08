@@ -105,6 +105,12 @@ LINKABLE_TYPES = {
 JIRA_KEY_RE = re.compile(r"^([A-Z][A-Z0-9]{1,9})-(\d{1,7})$")
 
 
+class _Trimmed(Exception):
+    def __init__(self, label: str, why: str):
+        super().__init__(label)
+        self.label, self.why = label, why
+
+
 class Repo:
     def __init__(self, path: Path | None = None):
         self.path = Path(path) if path else db_path()
@@ -338,6 +344,9 @@ class Repo:
                 except guard.Rejected as e:
                     self._reject(chat_id, where, e.reason, result)
                     continue
+                if self._blocked_in_chat(normalise(label), chat_id):
+                    result.notes.append(f"'{label}' was trimmed from this chat by the user; not recorded")
+                    continue
                 url = self._guarded(guard.clean_url, ent.get("url"), f"{where}.url", chat_id, result.rejected)
                 summary = self._guarded(guard.clean_summary, ent.get("summary"), f"{where}.summary",
                                         chat_id, result.rejected)
@@ -349,10 +358,16 @@ class Repo:
                 where = f"relations[{i}]"
                 try:
                     relation = guard.clean_relation(rel.get("relation", ""))
+                    blocked = self._blocked_labels(rel.get("source", ""), rel.get("target", ""), ids)
+                    if blocked:
+                        raise _Trimmed(blocked[0], f"was trimmed away from '{blocked[1]}' by the user; "
+                                                   f"it can connect to other things")
                     ends = []
                     for key in ("source", "target"):
                         raw = rel.get(key, "")
                         norm = normalise(raw) if isinstance(raw, str) else ""
+                        if norm and norm not in ids and self._blocked_in_chat(norm, chat_id):
+                            raise _Trimmed(raw, "was trimmed from this chat by the user")
                         if norm not in ids:
                             # Already-stored nodes passed the guard when created
                             # (with their type), so reuse them as-is.
@@ -368,6 +383,9 @@ class Repo:
                         ends.append(ids[norm])
                 except guard.Rejected as e:
                     self._reject(chat_id, where, e.reason, result)
+                    continue
+                except _Trimmed as e:
+                    result.notes.append(f"{where}: skipped, '{e.label}' {e.why}")
                     continue
                 if self.resolve(ends[0]) == self.resolve(ends[1]):
                     result.notes.append(f"{where}: skipped, source and target are the same node")
@@ -385,6 +403,99 @@ class Repo:
         result.created = list(dict.fromkeys(result.created))
         result.reused = [r for r in dict.fromkeys(result.reused) if r not in result.created]
         return result
+
+    # --------------------------------------------------------------- trimming
+    # A trimmed node is kept away only from what it was attached to: its related
+    # entities and the chats that mentioned it. It may come back elsewhere.
+
+    def _group_norms(self, node_id: int) -> list[str]:
+        pid = self.resolve(node_id)
+        rows = self.conn.execute("SELECT norm_label FROM nodes WHERE id = ? OR alias_of = ?", (pid, pid))
+        return [r["norm_label"] for r in rows]
+
+    def _blocked_in_chat(self, norm: str, chat_id: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM trim_blocks WHERE norm_label = ? AND kind = 'chat' AND ref = ?",
+                                 (norm, chat_id)).fetchone() is not None
+
+    def _names(self, raw, ids: dict[str, int]) -> list[str]:
+        """Every normalised name a relationship end goes by: its own, plus its alias group's if it exists."""
+        norm = normalise(raw) if isinstance(raw, str) else ""
+        if not norm:
+            return []
+        node_id = ids.get(norm)
+        if node_id is None:
+            row = self.conn.execute("SELECT id FROM nodes WHERE norm_label = ?", (norm,)).fetchone()
+            node_id = row["id"] if row else None
+        return list(dict.fromkeys([norm] + (self._group_norms(node_id) if node_id else [])))
+
+    def _blocked_labels(self, src, dst, ids: dict[str, int]) -> tuple[str, str] | None:
+        """(trimmed label, former neighbour) if a relationship between src and dst was trimmed away."""
+        na, nb = self._names(src, ids), self._names(dst, ids)
+        for x, y in ((na, nb), (nb, na)):
+            if not x or not y:
+                continue
+            row = self.conn.execute(
+                f"SELECT label, ref_label FROM trim_blocks WHERE kind = 'node' "
+                f"AND norm_label IN ({','.join('?' * len(x))}) AND ref IN ({','.join('?' * len(y))}) LIMIT 1",
+                (*x, *y)).fetchone()
+            if row:
+                return row["label"], row["ref_label"]
+        return None
+
+    def trim_node(self, node_id: int, block: bool = True) -> list[str]:
+        """Delete a node, with its aliases, mentions and relationships. Returns the labels removed.
+
+        With ``block``, each removed label is kept from reconnecting to what it was
+        attached to (its related entities and its chats); it may still be recorded
+        with anything else. Chats are kept.
+        """
+        pid = self.resolve(self._node(node_id)["id"])
+        rows = self.conn.execute("SELECT id, label, norm_label FROM nodes WHERE id = ? OR alias_of = ?",
+                                 (pid, pid)).fetchall()
+        ids = [r["id"] for r in rows]
+        marks = ",".join("?" * len(ids))
+        neighbours: dict[str, str] = {}
+        for e in self.conn.execute(f"SELECT src, dst FROM edges WHERE src IN ({marks}) OR dst IN ({marks})",
+                                   (*ids, *ids)).fetchall():
+            other = e["dst"] if e["src"] in ids else e["src"]
+            if other in ids:
+                continue
+            shown = self._node(self.resolve(other))["label"]
+            for norm in self._group_norms(other):
+                neighbours[norm] = shown
+        chats = {r["chat_id"]: r["title"] for r in self.conn.execute(
+            f"SELECT DISTINCT m.chat_id, c.title FROM mentions m JOIN chats c ON c.id = m.chat_id "
+            f"WHERE m.node_id IN ({marks})", ids).fetchall()}
+        ts = now()
+        with self.tx():
+            if block:
+                for r in rows:
+                    for norm, shown in neighbours.items():
+                        self.conn.execute("INSERT OR REPLACE INTO trim_blocks VALUES (?, ?, 'node', ?, ?, ?)",
+                                          (r["norm_label"], r["label"], norm, shown, ts))
+                    for cid, title in chats.items():
+                        self.conn.execute("INSERT OR REPLACE INTO trim_blocks VALUES (?, ?, 'chat', ?, ?, ?)",
+                                          (r["norm_label"], r["label"], cid, title, ts))
+            self.conn.execute(f"DELETE FROM nodes WHERE id IN ({marks})", ids)
+        return [r["label"] for r in rows]
+
+    def trimmed(self) -> list[dict]:
+        """Trimmed labels with what they're kept away from, A to Z."""
+        out: dict[str, dict] = {}
+        for r in self.conn.execute("SELECT * FROM trim_blocks ORDER BY trimmed_at"):
+            t = out.setdefault(r["norm_label"], {"label": r["label"], "nodes": [], "chats": []})
+            name = r["ref_label"] or r["ref"]
+            if r["kind"] == "node" and name not in t["nodes"]:
+                t["nodes"].append(name)
+            elif r["kind"] == "chat" and name not in t["chats"]:
+                t["chats"].append(name)
+        return sorted(out.values(), key=lambda t: t["label"].casefold())
+
+    def untrim(self, label: str) -> bool:
+        """Let a trimmed label reconnect to its former neighbours (what was trimmed stays deleted)."""
+        with self.tx():
+            cur = self.conn.execute("DELETE FROM trim_blocks WHERE norm_label = ?", (normalise(label),))
+        return cur.rowcount > 0
 
     # --------------------------------------------------------------- editing
     # Used by the app (and the merge_nodes tool). Alias groups are kept flat:

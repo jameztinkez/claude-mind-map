@@ -158,3 +158,50 @@ def test_missing_links_and_set_node_url(repo):
     repo.merge_nodes(nid, alias)
     repo.set_node_url(alias, "https://learn.microsoft.com/fabric/")
     assert repo.find_node("Fabric Lakehouse docs")["url"] == "https://learn.microsoft.com/fabric/"
+
+
+def test_trim_node_keeps_it_from_former_neighbours_only(repo):
+    other_chat = "cc:22222222-0000-0000-0000-000000000000"
+    repo.ensure_chat(CHAT, "claude-code")
+    repo.ensure_chat(other_chat, "claude-code")
+    repo.record(CHAT, [{"label": "Noise", "type": "topic"}, {"label": "Keep", "type": "topic"},
+                       {"label": "noise thing", "type": "topic"}, {"label": "Elsewhere", "type": "topic"}],
+                [{"source": "Noise", "target": "Keep", "relation": "mentions"}])
+    noise = repo.find_node("Noise")["id"]
+    repo.merge_nodes(noise, repo.find_node("noise thing")["id"])
+    removed = repo.trim_node(repo.find_node("noise thing")["id"])   # an alias trims its whole group
+    assert set(removed) == {"Noise", "noise thing"}
+    assert repo.find_node("Noise") is None and repo.find_node("Keep") is not None
+    assert repo.conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0] == 0
+    assert repo.get_chat(CHAT) is not None
+    kept = repo.trimmed()
+    assert [t["label"] for t in kept] == ["Noise", "noise thing"]
+    assert kept[0]["nodes"] == ["Keep"] and len(kept[0]["chats"]) == 1
+
+    # Same chat: not recorded again (directly or as a relationship end).
+    res = repo.record(CHAT, [{"label": "noise", "type": "topic"}],
+                      [{"source": "Elsewhere", "target": "Noise", "relation": "about"}])
+    assert repo.find_node("Noise") is None and res.relations == 0
+    assert any("trimmed" in n for n in res.notes)
+
+    # Another chat: it can come back and link to something new, but not to Keep.
+    res = repo.record(other_chat, [{"label": "Noise", "type": "topic"}],
+                      [{"source": "Noise", "target": "Elsewhere", "relation": "about"},
+                       {"source": "Keep", "target": "noise thing", "relation": "mentions"}])
+    assert repo.find_node("Noise") is not None
+    assert res.relations == 1 and any("trimmed away from 'Keep'" in n for n in res.notes)
+    assert repo.find_node("noise thing") is None   # the blocked relationship created nothing
+    # The app's add-relationship path isn't blocked: that's the user's own choice.
+
+    assert repo.untrim("Noise") and not repo.untrim("Noise")
+    res = repo.record(other_chat, [], [{"source": "Noise", "target": "Keep", "relation": "mentions"}])
+    assert res.relations == 1
+
+
+def test_trim_without_block(repo):
+    repo.ensure_chat(CHAT, "claude-code")
+    repo.record(CHAT, [{"label": "Temp", "type": "topic"}])
+    repo.trim_node(repo.find_node("Temp")["id"], block=False)
+    assert repo.trimmed() == []
+    repo.record(CHAT, [{"label": "Temp", "type": "topic"}])
+    assert repo.find_node("Temp") is not None

@@ -11,6 +11,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
 from . import appctl, importer
+from .graphdata import chat_open_links, load_snapshot
+from .similarity import similar_chats as _similar_chats
 from .repo import CHAT_ID_RE, Repo, canonical_chat_url, chat_id_from_url
 from .session import current_session, default_source
 
@@ -173,6 +175,45 @@ def related(label: str, limit: int = 20) -> dict:
 
 @server.tool()
 @serialised
+def similar_chats(chat_id: str | None = None, chat_url: str | None = None, limit: int = 5) -> dict:
+    """Find past conversations most like this one (or another chat), by the entities they share.
+
+    Defaults to the current Claude Code session; outside Claude Code pass the
+    `chat_id` that `record` returned, or a chat's claude.ai `chat_url`. Scores run
+    from 0 to 1. `shared` lists entities both chats mention; `via_related` lists
+    entities that connect them through relationships. Use it when the user asks
+    "have we discussed something like this before?", or to point them at an
+    earlier chat that covers the same ground.
+    """
+    r = repo()
+    target = None
+    if chat_id:
+        if not CHAT_ID_RE.match(chat_id):
+            raise ValueError("chat_id is not valid")
+        target = chat_id
+    elif chat_url:
+        linked = r.chat_by_url(canonical_chat_url(chat_url))
+        target = linked["chat_id"] if linked else chat_id_from_url(chat_url)
+    else:
+        session = current_session()
+        target = session.chat_id if session else None
+    if not target:
+        raise ValueError("no chat given: pass chat_id or chat_url outside Claude Code")
+    if r.get_chat(target) is None:
+        return {"chat_id": target, "found": False, "similar": [],
+                "note": "this chat isn't in the mind map yet; record something first"}
+    limit = max(1, min(int(limit), 20))
+    out = []
+    snap = load_snapshot(r.conn)
+    for row in _similar_chats(snap, target, limit=limit):
+        c = snap.chats[row["chat_id"]]
+        out.append(row | {"via_related": row["via_related"][:8],
+                          "links": [{"label": l["label"], "url": l["url"]} for l in chat_open_links(c)]})
+    return {"chat_id": target, "found": True, "similar": out}
+
+
+@server.tool()
+@serialised
 def summarise_chat(
     summary: str,
     title: str | None = None,
@@ -291,6 +332,24 @@ def set_link(label: str, url: str) -> dict:
     clean = r.set_node_url(row["id"], url)
     shown = r._node(r.resolve(row["id"]))
     return {"label": shown["label"], "url": clean}
+
+
+@server.tool()
+@serialised
+def trim_node(label: str, allow_again: bool = False) -> dict:
+    """Delete an entity from the mind map, with its aliases, mentions and relationships.
+
+    Only when the user asks to trim or remove something. Chats are kept. Unless
+    `allow_again` is true, later `record` calls won't reconnect the label to what
+    it was linked to (its related entities and its chats); it may still be
+    recorded with anything else.
+    """
+    r = repo()
+    row = r.find_node(label)
+    if row is None:
+        raise ValueError(f"no node called {label!r}; use search to find the exact label")
+    removed = r.trim_node(row["id"], block=not allow_again)
+    return {"trimmed": removed, "blocked": not allow_again}
 
 
 @server.tool()

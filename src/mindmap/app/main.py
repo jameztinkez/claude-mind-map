@@ -17,6 +17,7 @@ from mindmap import appctl
 from mindmap.config import db_path
 from mindmap.db import ForeignHostError, connect
 from mindmap.repo import Repo
+from mindmap.similarity import similar_chats
 from mindmap.graphdata import (
     FAMILIES, CHAT_COLOR, SOURCE_LABELS, Filters, build_graph, chat_detail, chat_open_links, entity_detail,
     entity_table, load_snapshot, options, references,
@@ -76,6 +77,7 @@ st.markdown("""
             text-transform: uppercase; letter-spacing: .06em; }
   .legend .item { display: flex; align-items: center; gap: 6px; }
   .legend .sw { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .legend .sw.line { width: 16px; height: 3px; border-radius: 2px; vertical-align: middle; }
   .legend .sq { width: 16px; border-radius: 999px; }
   .legend .types { color: var(--ink-2); text-transform: none; letter-spacing: .02em; }
   .panel-head { background: var(--c-tan); color: #000; padding: 2px 12px; border-radius: 999px 0 0 999px;
@@ -181,10 +183,14 @@ with st.sidebar:
     st.subheader("View")
     show_chats = st.toggle("Show chats", value=True,
                            help="Off: entities discussed in the same chats are linked directly.")
+    show_similar = st.toggle("Similar chat links", value=True, disabled=not show_chats,
+                             help="Join each chat to its closest chats by the entities they share. "
+                                  "Hover a link to see how similar and why.")
     labels = st.radio("Labels", ["top", "all", "none"], horizontal=True,
                       format_func={"top": "Auto", "all": "All", "none": "None"}.get,
                       help="Auto: zoomed out, only each cluster's central node has a title; "
                            "inside a cluster, every node has one.")
+    trim_slot = st.container()   # filled at the end of the script, once trim_panel is defined
     if st.button("Quit", width="stretch", key="quit",
                  help="Stop the mind map server and close this tab"):
         ss.quitting = True
@@ -197,7 +203,7 @@ with st.sidebar:
 filters = Filters(
     sources=set(sources) or None, types=set(types) or None, projects=set(projects) or None,
     models=set(models) or None, since=since, until=until, min_mentions=min_mentions,
-    show_chats=show_chats,
+    show_chats=show_chats, show_similar=show_similar,
 )
 graph = build_graph(snap, filters)
 
@@ -241,6 +247,9 @@ def legend_html() -> str:
     if "chat" in present:
         items.append(f'<span class="item"><span class="sw sq" style="background:{CHAT_COLOR}"></span>'
                      'Chats</span>')
+    if any(l["kind"] == "similar" for l in graph["links"]):
+        items.append('<span class="item"><span class="sw line" style="background:#cc99cc"></span>'
+                     'Similar chats</span>')
     return '<div class="legend">' + "".join(items) + "</div>"
 
 
@@ -386,6 +395,73 @@ def edit_entity(d: dict) -> None:
                         raise ValueError("that relationship is already there")
                 apply_edit(add, f"Added '{relation.strip().lower()}'")
 
+        # --- Trim
+        st.markdown('<div class="panel-head">Trim</div>', unsafe_allow_html=True)
+        names = [label] + [snap.nodes[a]["label"] for a in alias_ids]
+        st.caption("Delete this node" + (f" and its aliases ({', '.join(names[1:])})" if alias_ids else "")
+                   + ", with its mentions and relationships. Chats stay. This can't be undone.")
+        block = st.checkbox("Don't let Claude reconnect it to what it's linked to now", value=True,
+                            key=f"trim-block-{pid}",
+                            help="Claude can still record it again with other entities or in other chats.")
+        sure = st.checkbox(f"Yes, trim {label}", key=f"trim-sure-{pid}")
+        if st.button("Trim node", key=f"trim-go-{pid}", width="stretch", type="primary",
+                     icon=":material/content_cut:", disabled=not sure):
+            ss.selected = None
+            apply_edit(lambda r: r.trim_node(pid, block=block), f"Trimmed {label}")
+
+
+def trim_panel() -> None:
+    """Sidebar: trim several nodes at once, and let trimmed labels be recorded again."""
+    with st.expander("Trim nodes", icon=":material/content_cut:"):
+        st.caption("Delete nodes with their mentions and relationships. Chats stay. Can't be undone.")
+        ids = sorted((nid for nid in snap.nodes if snap.primary(nid) == nid),
+                     key=lambda nid: snap.nodes[nid]["label"].casefold())
+        mention_counts: dict[int, int] = {}
+        for _cid, nid, count in snap.mentions:
+            if nid in snap.nodes:
+                pid = snap.primary(nid)
+                mention_counts[pid] = mention_counts.get(pid, 0) + count
+        picked = st.multiselect("Nodes to trim", ids, key="trim-many",
+                                format_func=lambda nid: f"{snap.nodes[nid]['label']} ({snap.nodes[nid]['type']}, "
+                                                        f"{mention_counts.get(nid, 0)}×)",
+                                placeholder="Pick nodes")
+        block = st.checkbox("Don't let Claude reconnect them to what they're linked to now", value=True,
+                            key="trim-many-block",
+                            help="Claude can still record them again with other entities or in other chats.")
+        sure = st.checkbox(f"Yes, trim {len(picked)} node{'s' if len(picked) != 1 else ''}",
+                           key="trim-many-sure", disabled=not picked)
+        if st.button("Trim", key="trim-many-go", width="stretch", type="primary",
+                     disabled=not (picked and sure)):
+            if ss.get("selected") in {f"n:{nid}" for nid in picked}:
+                ss.selected = None
+            n = len(picked)
+
+            def trim_all(r, picked=list(picked)):
+                for nid in picked:
+                    r.trim_node(nid, block=block)
+            ss.pop("trim-many", None)
+            apply_edit(trim_all, f"Trimmed {n} node{'s' if n != 1 else ''}")
+
+        blocked = Repo(db_path())
+        try:
+            kept = blocked.trimmed()
+        finally:
+            blocked.close()
+        if kept:
+            st.markdown('<div class="panel-head">Kept apart</div>', unsafe_allow_html=True)
+            st.caption("Claude won't reconnect these to what they were linked to when trimmed. "
+                       "They can still come back with anything else.")
+            for t in kept:
+                lbl = t["label"]
+                parts = []
+                if t["nodes"]:
+                    parts.append("from " + ", ".join(t["nodes"][:4]) + (f" +{len(t['nodes']) - 4}" if len(t["nodes"]) > 4 else ""))
+                if t["chats"]:
+                    parts.append(f"{len(t['chats'])} chat{'s' if len(t['chats']) != 1 else ''}")
+                st.caption(f"**{lbl}**: " + " · ".join(parts))
+                if st.button(f"Allow {lbl} back", key=f"untrim-{lbl}", width="stretch"):
+                    apply_edit(lambda r, lbl=lbl: r.untrim(lbl), f"{lbl} can reconnect")
+
 
 def show_entity(node_id: int) -> None:
     d = entity_detail(snap, node_id)
@@ -429,6 +505,24 @@ def show_entity(node_id: int) -> None:
     edit_entity(d)
 
 
+def show_similar_chats(chat_id: str) -> None:
+    rows = similar_chats(snap, chat_id, limit=5)
+    st.markdown('<div class="panel-head">Similar chats</div>', unsafe_allow_html=True)
+    if not rows:
+        st.caption("No other chat shares enough with this one yet.")
+        return
+    for r in rows:
+        why = r["shared"][:3] or r["via_related"][:3]
+        lead = "Shared: " if r["shared"] else "Linked through: "
+        if st.button(f"{r['title']} · {round(r['score'] * 100)}%", key=f"sim-{chat_id}-{r['chat_id']}",
+                     width="stretch", icon=":material/forum:",
+                     help=lead + ", ".join(why) if why else None):
+            select(f"c:{r['chat_id']}")
+            st.rerun()
+        if why:
+            st.caption(lead + ", ".join(why))
+
+
 def show_chat(chat_id: str) -> None:
     c = chat_detail(snap, chat_id)
     if c is None:
@@ -446,6 +540,7 @@ def show_chat(chat_id: str) -> None:
     st.caption(" · ".join(meta))
     chat_links(c, "panel")
     show_references(references(snap, chat=c))
+    show_similar_chats(chat_id)
     st.markdown("**Discussed**")
     for e in c["entities"]:
         if st.button(f"{e['label']} ({e['type']})", key=f"ent-{e['id']}", width="stretch"):
@@ -505,3 +600,6 @@ with detail_col, st.container(key="detail"):
         st.markdown('<div class="panel-head">Details</div>', unsafe_allow_html=True)
         st.caption("Click a node, or a row in the table, to see its links, relationships and "
                    "conversations. ⌘/Ctrl-click a node to open its link directly.")
+
+with trim_slot:
+    trim_panel()

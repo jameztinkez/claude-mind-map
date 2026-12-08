@@ -51,7 +51,7 @@ def test_build_graph_collapses_aliases(snap):
     assert nodes["PROJ-77"]["url"].endswith("/PROJ-77") and nodes["PROJ-77"]["color"] == "#e68000"
     assert nodes["Rate limiting"]["kind"] == "chat"  # chat title
     kinds = {l["kind"] for l in g["links"]}
-    assert kinds == {"relation", "mention"}
+    assert kinds == {"relation", "mention", "similar"}  # both chats discuss Rate Limiting
     rel = [l for l in g["links"] if l["kind"] == "relation"]
     assert {l["label"] for l in rel} == {"implements", "part of"}
 

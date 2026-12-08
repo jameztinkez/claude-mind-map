@@ -191,6 +191,10 @@
   let state = { labels: "top", selected: null, focus: null, height: 720 };
   let highlight = new Set();
   let hubSet = new Set();        // each cluster's central node: the only titles shown when zoomed out
+  let hubOrder = [];             // hub ids, largest cluster first (title priority when they'd overlap)
+  let hiddenHubs = new Set();    // hub titles hidden this moment because a bigger cluster's title is there
+  let anchors = [];
+  let nodeIndex = new Map();              // per cluster: where its nodes are pulled to, so clusters sit apart
   let componentOf = new Map();   // node id -> cluster index (connected component), largest first
   let clusters = [];             // arrays of node ids, largest cluster first
   let clusterIndex = -1;         // which cluster is on screen, -1 = all
@@ -200,6 +204,7 @@
     relation: { color: "#c9a678", width: l => 0.6 + Math.min(Math.log2(1 + l.weight), 3) * 0.5 },
     mention: { color: "#4d4033", width: () => 0.35 },
     co: { color: "#4d4033", width: l => 0.35 + Math.min(l.weight, 5) * 0.15 },
+    similar: { color: "#cc99cc", width: l => 0.5 + l.weight * 2.5 },
   };
   const DIM_LINK = "#1c1712";
 
@@ -254,7 +259,7 @@
     clusterIndex = -1;
     applyVisibility();
     restyle();
-    if (refit) graph.zoomToFit(600, 30);
+    if (refit) graph.zoomToFit(600, fitPad());
   }
   // Step through clusters (largest first) without selecting anything.
   function goCluster(step) {
@@ -293,6 +298,7 @@
     const degree = new Map();
     data.links.forEach(l => linkEnds(l).forEach(id => degree.set(id, (degree.get(id) || 0) + 1)));
     hubSet = new Set();
+    hubOrder = [];
     clusters.forEach(ids => {
       let best = null, bestScore = null;
       ids.forEach(id => {
@@ -301,9 +307,68 @@
         if (!best || score[0] > bestScore[0] || (score[0] === bestScore[0] && (score[1] > bestScore[1]
             || (score[1] === bestScore[1] && score[2] > bestScore[2])))) { best = id; bestScore = score; }
       });
-      if (best) hubSet.add(best);
+      if (best) { hubSet.add(best); hubOrder.push(best); }
     });
   }
+  // Lay clusters out in rows, largest first, each in a cell sized to it plus room for its title,
+  // so zoomed out they sit apart instead of piling into one ball.
+  function computeAnchors() {
+    anchors = [];
+    if (clusters.length <= 1) { anchors = clusters.map(() => ({ x: 0, y: 0 })); return; }
+    const per = mode === 3 ? 15 : 13, gap = mode === 3 ? 70 : 60, minCell = mode === 3 ? 150 : 130;
+    const cells = clusters.map(ids => Math.max(2 * (12 + per * Math.sqrt(ids.length)), minCell) + gap);
+    const aspect = Math.max(0.6, Math.min(2.5, (el.clientWidth || 800) / (el.clientHeight || 600)));
+    const area = cells.reduce((t, c) => t + c * c, 0);
+    const rowWidth = Math.max(Math.sqrt(area * aspect), cells[0]);
+    // No more clusters side by side than their titles can fit across the screen.
+    const titlePx = Math.max(...hubOrder.map(id => {
+      const n = clusters.length && graphNode(id);
+      return n ? short(n.label).length * HUB_PX * 0.56 + 28 : 0;
+    }), 120);
+    const perRow = Math.max(1, Math.floor((el.clientWidth || 800) / titlePx));
+    let x = 0, y = 0, rowH = 0, row = [];
+    const rows = [];
+    cells.forEach((c, i) => {
+      if (x > 0 && (x + c > rowWidth || row.length >= perRow)) { rows.push({ items: row, width: x, height: rowH }); x = 0; y += rowH; rowH = 0; row = []; }
+      row.push({ i, cx: x + c / 2, cy: y + c / 2 });
+      x += c; rowH = Math.max(rowH, c);
+    });
+    rows.push({ items: row, width: x, height: rowH });
+    const total = y + rowH;
+    rows.forEach(r => r.items.forEach(it => {
+      // Centre each row, and the whole layout on the origin; screen up is +y in 3D, -y in 2D.
+      const ax = it.cx - r.width / 2, ay = it.cy - total / 2;
+      anchors[it.i] = { x: ax, y: mode === 3 ? -ay : ay };
+    }));
+  }
+  function graphNode(id) { return nodeIndex.get(id); }
+  // Zoomed out, leave room round the edge for the cluster titles, which reach past their nodes.
+  function fitPad() { return !cluster && clusters.length > 1 ? 70 : 30; }
+  function anchorOf(n) { return anchors[componentOf.get(n.id)] || { x: 0, y: 0 }; }
+
+  // Zoomed out, a hub title that would overlap a bigger cluster's title is hidden until there's room
+  // (zoom in or move with the arrow keys).
+  function cullHubs() {
+    if (!graph || view === "table") return;
+    const next = new Set();
+    if (!cluster && clusters.length > 1 && state.labels !== "none") {
+      const byId = new Map(graph.graphData().nodes.map(n => [n.id, n]));
+      const placed = [];
+      hubOrder.forEach(id => {
+        const n = byId.get(id);
+        if (!n || n.x === undefined || id === state.selected) return;
+        const p = mode === 3 ? graph.graph2ScreenCoords(n.x, n.y, n.z || 0) : graph.graph2ScreenCoords(n.x, n.y);
+        const w = short(n.label).length * HUB_PX * 0.56 + 12, h = HUB_PX + 8;
+        const r = { x: p.x - w / 2, y: mode === 3 ? p.y - h - 6 : p.y + 4, w, h };
+        const hit = placed.some(q => r.x < q.x + q.w && q.x < r.x + r.w && r.y < q.y + q.h && q.y < r.y + r.h);
+        if (hit) next.add(id); else placed.push(r);
+      });
+    }
+    if (next.size === hiddenHubs.size && [...next].every(id => hiddenHubs.has(id))) return;
+    hiddenHubs = next;
+    if (mode === 3) graph.graphData().nodes.forEach(n => { if (n.__hubSprite) n.__hubSprite.visible = !hiddenHubs.has(n.id); });
+  }
+  setInterval(cullHubs, 150);
   // Auto: zoomed out, only each cluster's hub has a title; inside a cluster, every node has one.
   function labelled(node) {
     if (state.labels === "none") return node.id === state.selected;
@@ -312,7 +377,7 @@
     return hubSet.has(node.id) || node.id === state.selected || highlight.has(node.id);
   }
   // Zoomed out, each cluster's hub title is drawn at a fixed, readable size on screen.
-  const HUB_PX = 20;
+  const HUB_PX = 15;
   function hubTitle(node) {
     return state.labels !== "none" && !cluster && clusters.length > 1 && hubSet.has(node.id)
       && node.id !== state.selected;
@@ -358,6 +423,7 @@
     const dim = highlight.size > 0 && !highlight.has(node.id);
     const group = new V.THREE.Group();
     const r = radius3(node);
+    node.__hubSprite = null;
     const mesh = new V.THREE.Mesh(node.kind === "chat" ? geo.box : geo.sphere, material(node.color, dim));
     mesh.scale.setScalar(node.kind === "chat" ? r * 0.85 : r);
     group.add(mesh);
@@ -377,6 +443,8 @@
         sprite.textHeight = HUB_PX / h * 2 * Math.tan(fov * Math.PI / 360);
         sprite.center.set(0.5, 0);
         sprite.position.set(0, r * 1.2, 0);
+        sprite.visible = !hiddenHubs.has(node.id);
+        node.__hubSprite = sprite;
       } else {
         sprite.textHeight = textHeight3(node);
         sprite.position.set(0, r + sprite.textHeight * 0.9, 0);
@@ -386,17 +454,26 @@
     }
     return group;
   }
+  // Similarity links pull gently (stronger for closer chats); other links keep d3's default strength.
+  function similarStrength(dflt) {
+    return (l, i, links) => l.kind === "similar" ? 0.05 + l.weight * 0.2 : dflt(l, i, links);
+  }
   function create3() {
     graph = V.ForceGraph3D({ controlType: "orbit" })(el)
       .backgroundColor(BG).showNavInfo(false).nodeId("id")
       .nodeThreeObject(nodeObject3)
       .linkDirectionalArrowLength(l => l.kind === "relation" ? 3 : 0)
       .linkDirectionalArrowColor(() => INK2)
+      .linkDirectionalParticles(l => l.kind === "similar" ? 2 : 0)
+      .linkDirectionalParticleWidth(1.2).linkDirectionalParticleSpeed(0.004)
+      .linkDirectionalParticleColor(() => LINK.similar.color)
       .linkOpacity(0.75);
     graph.d3Force("charge").strength(-60);
-    graph.d3Force("link").distance(l => l.kind === "mention" ? 45 : 30);
-    graph.d3Force("x", V.forceX(0).strength(0.04)).d3Force("y", V.forceY(0).strength(0.04))
-         .d3Force("z", V.forceZ(0).strength(0.04));
+    graph.d3Force("link").distance(l => l.kind === "mention" ? 45 : l.kind === "similar" ? 70 : 30)
+         .strength(similarStrength(graph.d3Force("link").strength()));
+    graph.d3Force("x", V.forceX(n => anchorOf(n).x).strength(0.05))
+         .d3Force("y", V.forceY(n => anchorOf(n).y).strength(0.05))
+         .d3Force("z", V.forceZ(0).strength(0.05));
   }
 
   // ---- 2D renderer -----------------------------------------------------------
@@ -421,7 +498,7 @@
       ctx.arc(node.x, node.y, r + 4 / scale, 0, 2 * Math.PI);
       ctx.stroke();
     }
-    if (labelled(node)) {
+    if (labelled(node) && !(hubTitle(node) && hiddenHubs.has(node.id))) {
       const hub = hubTitle(node);
       const size = (hub ? HUB_PX : 10 + Math.min(node.val || 1, 8) * 0.6) / scale;
       ctx.font = `${hub ? 600 : 500} ${size}px ${FONT}`;
@@ -443,10 +520,13 @@
       .backgroundColor(BG).nodeId("id").autoPauseRedraw(false)
       .nodeCanvasObject(draw2).nodePointerAreaPaint(hitArea2)
       .linkDirectionalArrowLength(l => l.kind === "relation" ? 5 : 0)
-      .linkDirectionalArrowRelPos(1);
+      .linkDirectionalArrowRelPos(1)
+      .linkLineDash(l => l.kind === "similar" ? [4, 3] : null);
     graph.d3Force("charge").strength(-90);
-    graph.d3Force("link").distance(l => l.kind === "mention" ? 50 : 36);
-    graph.d3Force("x", V.forceX(0).strength(0.05)).d3Force("y", V.forceY(0).strength(0.05));
+    graph.d3Force("link").distance(l => l.kind === "mention" ? 50 : l.kind === "similar" ? 80 : 36)
+         .strength(similarStrength(graph.d3Force("link").strength()));
+    graph.d3Force("x", V.forceX(n => anchorOf(n).x).strength(0.06))
+         .d3Force("y", V.forceY(n => anchorOf(n).y).strength(0.06));
   }
 
   // ---- Shared ------------------------------------------------------------------
@@ -465,7 +545,7 @@
       .linkColor(linkColor).linkWidth(l => LINK[l.kind].width(l))
       .linkDirectionalArrowColor(() => INK2)
       .warmupTicks(80).cooldownTime(2500)
-      .onEngineStop(() => { if (needFit) { needFit = false; graph.zoomToFit(600, 30, nodeShown); } })
+      .onEngineStop(() => { if (needFit || !touched) { needFit = false; graph.zoomToFit(600, fitPad(), nodeShown); } })
       .onNodeClick((node, event) => {
         const url = safeUrl(node.url);
         if (url && (event.metaKey || event.ctrlKey)) { window.open(url, "_blank", "noopener,noreferrer"); return; }
@@ -500,7 +580,9 @@
       if (reused < data.nodes.length / 2) needFit = true;
     }
     document.getElementById("r-clusters").textContent = computeComponents(data);
+    nodeIndex = new Map(data.nodes.map(n => [n.id, n]));
     computeHubs(data);
+    computeAnchors();
     graph.graphData(data);
     document.getElementById("empty").style.display = data.nodes.length ? "none" : "flex";
     if (state.selected && !data.nodes.some(n => n.id === state.selected)) state.selected = null;
@@ -572,7 +654,7 @@
     if (graph) {
       graph.width(el.clientWidth).height(el.clientHeight);
       // Until the user has moved the view, keep everything fitted to the new size.
-      if (!touched && !needFit) setTimeout(() => graph.zoomToFit(400, 30, nodeShown), 50);
+      if (!touched && !needFit) setTimeout(() => graph.zoomToFit(400, fitPad(), nodeShown), 50);
     }
   }
 
@@ -684,7 +766,7 @@
   // ---- Controls ------------------------------------------------------------
   document.getElementById("b3d").onclick = () => { if (mode !== 3) { create(3); setValue({ event: "dims", dims: 3 }); } };
   document.getElementById("b2d").onclick = () => { if (mode !== 2) { create(2); setValue({ event: "dims", dims: 2 }); } };
-  document.getElementById("bfit").onclick = () => graph && graph.zoomToFit(600, 30);
+  document.getElementById("bfit").onclick = () => graph && graph.zoomToFit(600, fitPad());
   document.getElementById("bclear").onclick = () => { select(null, false); exitCluster(true); setValue({ event: "select", selected: null }); };
   document.getElementById("bexit").onclick = () => exitCluster(true);
   document.getElementById("bview").onclick = () => setView(view === "table" ? "map" : "table", true);

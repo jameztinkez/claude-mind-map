@@ -64,7 +64,17 @@ def _healthy(port: int, timeout: float = 1.0) -> bool:
 
 
 def _port_free(port: int) -> bool:
+    # Anything accepting connections (on any address) means busy.
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        try:
+            with socket.create_connection((host, port), timeout=0.3):
+                return False
+        except OSError:
+            pass
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        # Like Streamlit's own server, so connections lingering in TIME_WAIT after
+        # the app stops don't make the port look busy.
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))
             return True

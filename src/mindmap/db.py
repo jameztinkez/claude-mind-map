@@ -78,6 +78,19 @@ CREATE TABLE IF NOT EXISTS edge_chats (
     PRIMARY KEY (edge_id, chat_id)
 );
 
+-- Trimmed nodes may not reconnect to what they were attached to when trimmed:
+-- a related entity (kind 'node', ref = its normalised label) or a chat that
+-- mentioned them (kind 'chat', ref = chat id). Anywhere else they may come back.
+CREATE TABLE IF NOT EXISTS trim_blocks (
+    norm_label  TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    kind        TEXT NOT NULL,             -- node | chat
+    ref         TEXT NOT NULL,
+    ref_label   TEXT,
+    trimmed_at  TEXT NOT NULL,
+    PRIMARY KEY (norm_label, kind, ref)
+);
+
 -- Every Claude Code session seen by the hooks, recorded or not (used by the
 -- importer to find sessions that were never recorded).
 CREATE TABLE IF NOT EXISTS sessions (

@@ -10,7 +10,7 @@ See [DESIGN.md](DESIGN.md) for the full design.
 - **Phase 2** (done): the Claude Code plugin, with the skill, the `/mind-map:record` command and session hooks.
 - **Phase 3** (done): the Streamlit 3D mind map.
 - **Phase 4** (done): backfill from past Claude Code sessions and the claude.ai export.
-- **Phase 5** (partly done): alias merging and relationship editing are in the app; chat↔chat similarity is still to come.
+- **Phase 5**: alias merging, relationship editing and chat↔chat similarity are in the app.
 - Still to come: tuning for Claude Desktop chat.
 
 ## Install the plugin
@@ -66,7 +66,9 @@ From a terminal: `python3 scripts/launch.py app [port]`.
 - **Table:** the **Table** button on the console bar swaps the map for a sortable table of the same entities, with clickable links. Clicking a row shows its details, and **Map** switches back.
 - **Refresh:** the **Refresh** button on the console bar loads anything Claude has recorded since the page opened. Nodes already on screen keep their places.
 - **Links:** open **Edit link, aliases & relationships** in a node's info panel to add, change or remove its web link. Claude adds links as it records (JIRA, PRs, docs pages it read) and can fix one with the `set_link` tool. Once one JIRA key in a project has a link, the project's other keys get one too. A Claude Desktop chat with no link has a box where you paste its claude.ai address.
-- **Titles:** with **Labels: Auto**, a zoomed-out map shows only each cluster's central node's title; inside a cluster, every node shows its title.
+- **Titles:** with **Labels: Auto**, a zoomed-out map shows only each cluster's central node's title; inside a cluster, every node shows its title. Zoomed out, clusters are laid out in rows, largest first, with no more side by side than their titles fit across the screen. A title that would overlap a bigger cluster's title is hidden until you zoom in or move the view.
+- **Trimming:** to delete a node, open **Edit link, aliases & relationships** in its info panel and use **Trim**. To delete several at once, use **Trim nodes** in the sidebar; it shows each node's mention count, so noise is easy to spot. Trimming deletes the node, its aliases, mentions and relationships, and keeps the chats. It can't be undone. By default, Claude won't reconnect a trimmed node to what it was linked to: its related entities and the chats that mentioned it. It can still be recorded again with anything else, since a new connection may be valid. The sidebar's **Kept apart** list shows each block, and **Allow back** removes it. You can also ask Claude to trim something, using the `trim_node` tool.
+- **Similar chats:** a chat's info panel lists the chats most like it, with a score and the entities they share; click one to go to it. On the map, lilac links join each chat to its closest chats (hover for the score and why). Turn them off with **Similar chat links** in the sidebar. Claude can find them too with the `similar_chats` tool.
 - **Aliases and relationships:** open **Edit link, aliases & relationships** in a node's info panel.
   - **Merge another node into this one** makes a duplicate (e.g. `k8s` into `Kubernetes`) an alias. You choose which name the map shows, and the merged node's chats and relationships move across.
   - Each alias has **Show this name** (make it the displayed name) and **Split off** (make it a separate node again).
