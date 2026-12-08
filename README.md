@@ -10,7 +10,8 @@ See [DESIGN.md](DESIGN.md) for the full design.
 - **Phase 2** (done): the Claude Code plugin, with the skill, the `/mind-map:record` command and session hooks.
 - **Phase 3** (done): the Streamlit 3D mind map.
 - **Phase 4** (done): backfill from past Claude Code sessions and the claude.ai export.
-- Still to come: alias merging in the app and tuning for Claude Desktop chat.
+- **Phase 5** (partly done): alias merging and relationship editing are in the app; chat↔chat similarity is still to come.
+- Still to come: tuning for Claude Desktop chat.
 
 ## Install the plugin
 
@@ -63,6 +64,12 @@ From a terminal: `python3 scripts/launch.py app [port]`.
   - Chats that exist on claude.ai also get an **Open on claude.ai** link.
 - **Full screen:** the **Full screen** button on the console bar hides the sidebar and page header and puts the browser into full screen. Where the browser refuses, the same layout still fills the window. The map always sizes itself to the screen space left below it.
 - **Table:** the **Table** button on the console bar swaps the map for a sortable table of the same entities, with clickable links. Clicking a row shows its details, and **Map** switches back.
+- **Refresh:** the **Refresh** button on the console bar loads anything Claude has recorded since the page opened. Nodes already on screen keep their places.
+- **Aliases and relationships:** open **Edit aliases & relationships** in a node's info panel.
+  - **Merge another node into this one** makes a duplicate (e.g. `k8s` into `Kubernetes`) an alias. You choose which name the map shows, and the merged node's chats and relationships move across.
+  - Each alias has **Show this name** (make it the displayed name) and **Split off** (make it a separate node again).
+  - **Add a relationship with** picks another node, the direction and a phrase. You can reuse an existing phrase or type a new one. Each relationship also has a remove button.
+  - You can also ask Claude, e.g. "merge k8s into Kubernetes" (the `merge_nodes` tool) or "record that payments-service depends on PROJ-77".
 - **Filters:** source, type, project, model, date range and minimum mentions. You can also search, and hide chats (entities discussed together are then linked directly).
 - **Works offline:** the graph library is bundled locally in `src/mindmap/app/component/vendor.js`. To rebuild it, run `npm install && npm run build` in `tools/vendor`.
 

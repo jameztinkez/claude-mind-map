@@ -323,6 +323,100 @@ class Repo:
         result.reused = [r for r in dict.fromkeys(result.reused) if r not in result.created]
         return result
 
+    # --------------------------------------------------------------- editing
+    # Used by the app (and the merge_nodes tool). Alias groups are kept flat:
+    # every alias points straight at its group's primary node.
+
+    def _node(self, node_id: int) -> sqlite3.Row:
+        row = self.conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if row is None:
+            raise ValueError("unknown node")
+        return row
+
+    def _fill_blanks(self, primary: int, group: list[int]) -> None:
+        """Give the primary node a URL or summary from its aliases if it has none."""
+        for col in ("url", "summary"):
+            if self._node(primary)[col]:
+                continue
+            for nid in group:
+                value = self._node(nid)[col]
+                if nid != primary and value:
+                    self.conn.execute(f"UPDATE nodes SET {col} = ?, updated_at = ? WHERE id = ?",
+                                      (value, now(), primary))
+                    break
+
+    def merge_nodes(self, keep_id: int, merge_id: int) -> int:
+        """Make ``merge_id`` (and its aliases) aliases of ``keep_id``'s group. Returns the primary id."""
+        self._node(keep_id), self._node(merge_id)
+        keep, other = self.resolve(keep_id), self.resolve(merge_id)
+        if keep == other:
+            raise ValueError("those are already the same node")
+        with self.tx():
+            moved = self.group_ids(other)
+            q = ",".join("?" * len(moved))
+            self.conn.execute(f"UPDATE nodes SET alias_of = ?, updated_at = ? WHERE id IN ({q})",
+                              [keep, now(), *moved])
+            self._fill_blanks(keep, self.group_ids(keep))
+        return keep
+
+    def set_primary(self, node_id: int) -> int:
+        """Make this node the one shown for its alias group."""
+        self._node(node_id)
+        old = self.resolve(node_id)
+        if old == node_id:
+            return node_id
+        with self.tx():
+            group = self.group_ids(old)
+            others = [n for n in group if n != node_id]
+            q = ",".join("?" * len(others))
+            self.conn.execute(f"UPDATE nodes SET alias_of = ?, updated_at = ? WHERE id IN ({q})",
+                              [node_id, now(), *others])
+            self.conn.execute("UPDATE nodes SET alias_of = NULL, updated_at = ? WHERE id = ?", (now(), node_id))
+            self._fill_blanks(node_id, group)
+        return node_id
+
+    def split_alias(self, node_id: int) -> None:
+        """Make an alias a node of its own again."""
+        if self._node(node_id)["alias_of"] is None:
+            raise ValueError("that node is not an alias")
+        with self.tx():
+            self.conn.execute("UPDATE nodes SET alias_of = NULL, updated_at = ? WHERE id = ?", (now(), node_id))
+
+    def add_relation(self, src_id: int, dst_id: int, relation: str) -> bool:
+        """Add a relationship by hand (no chat). Returns False if it already existed."""
+        self._node(src_id), self._node(dst_id)
+        try:
+            relation = guard.clean_relation(relation)
+        except guard.Rejected as e:
+            raise ValueError(f"relationship not saved ({e.reason})") from None
+        src, dst = self.resolve(src_id), self.resolve(dst_id)
+        if src == dst:
+            raise ValueError("a relationship needs two different nodes")
+        group_src, group_dst = self.group_ids(src), self.group_ids(dst)
+        qs, qd = ",".join("?" * len(group_src)), ",".join("?" * len(group_dst))
+        exists = self.conn.execute(
+            f"SELECT 1 FROM edges WHERE relation = ? AND src IN ({qs}) AND dst IN ({qd})",
+            [relation, *group_src, *group_dst]).fetchone()
+        if exists:
+            return False
+        with self.tx():
+            ts = now()
+            self.conn.execute(
+                "INSERT INTO edges(src, dst, relation, weight, created_at, updated_at) VALUES (?, ?, ?, 1.0, ?, ?)",
+                (src, dst, relation, ts, ts))
+        return True
+
+    def remove_relation(self, src_id: int, dst_id: int, relation: str) -> int:
+        """Remove a relationship between two nodes (across their aliases). Returns how many edges went."""
+        src, dst = self.resolve(src_id), self.resolve(dst_id)
+        group_src, group_dst = self.group_ids(src), self.group_ids(dst)
+        qs, qd = ",".join("?" * len(group_src)), ",".join("?" * len(group_dst))
+        with self.tx():
+            cur = self.conn.execute(
+                f"DELETE FROM edges WHERE relation = ? AND src IN ({qs}) AND dst IN ({qd})",
+                [relation, *group_src, *group_dst])
+        return cur.rowcount
+
     # ------------------------------------------------------------------ query
 
     def search(self, query: str, type_: str | None = None, limit: int = 20) -> dict:

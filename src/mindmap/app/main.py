@@ -16,6 +16,7 @@ import streamlit.components.v1 as components
 from mindmap import appctl
 from mindmap.config import db_path
 from mindmap.db import ForeignHostError, connect
+from mindmap.repo import Repo
 from mindmap.graphdata import (
     FAMILIES, CHAT_COLOR, SOURCE_LABELS, Filters, build_graph, chat_detail, chat_open_links, entity_detail,
     entity_table, load_snapshot, options, references,
@@ -85,6 +86,12 @@ st.markdown("""
   .mm-fs section[data-testid="stSidebar"], .mm-fs [data-testid="stSidebarCollapsedControl"] { display: none; }
   .mm-fs .block-container { padding-top: 0.6rem; }
 
+  /* The info panel scrolls on its own, so the map stays in view */
+  .st-key-detail { max-height: calc(100vh - 150px); overflow-y: auto; overflow-x: hidden; padding-right: 6px; }
+  .mm-fs .st-key-detail { max-height: calc(100vh - 110px); }
+  .st-key-detail::-webkit-scrollbar { width: 8px; }
+  .st-key-detail::-webkit-scrollbar-thumb { background: var(--c-lilac); border-radius: 8px; }
+
   /* Reference links in the info panel */
   .refs { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 10px 0; }
   .refs a { display: block; text-decoration: none; padding: 4px 10px; border-left: 6px solid var(--c-sky);
@@ -124,6 +131,8 @@ ss.setdefault("last_click", None)
 ss.setdefault("focus", None)
 ss.setdefault("dims", 3)
 ss.setdefault("view", "map")
+if ss.get("toast"):
+    st.toast(ss.pop("toast"))
 ss.setdefault("quitting", False)
 
 if ss.quitting:
@@ -174,8 +183,6 @@ with st.sidebar:
                            help="Off: entities discussed in the same chats are linked directly.")
     labels = st.radio("Labels", ["top", "all", "none"], horizontal=True,
                       format_func={"top": "Top 40", "all": "All", "none": "None"}.get)
-    if st.button("Reload data", width="stretch", key="reload"):
-        st.rerun()
     if st.button("Quit", width="stretch", key="quit",
                  help="Stop the mind map server and close this tab"):
         ss.quitting = True
@@ -268,6 +275,94 @@ def show_references(refs: list[dict]) -> None:
         st.markdown(link_list(refs), unsafe_allow_html=True)
 
 
+# ------------------------------------------------------------------ editing
+
+def apply_edit(action, done: str, select_after: str | None = None) -> None:
+    """Run one change against the database, then reload so the map shows it."""
+    repo = Repo(db_path())
+    try:
+        action(repo)
+    except ValueError as e:
+        st.error(str(e))
+        return
+    finally:
+        repo.close()
+    ss.toast = done
+    if select_after:
+        select(select_after)
+    st.rerun()
+
+
+def node_choice_label(nid: int) -> str:
+    n = snap.nodes[nid]
+    return f"{n['label']} ({n['type']})"
+
+
+def edit_entity(d: dict) -> None:
+    pid = d["id"]
+    label = d["label"]
+    others = sorted((nid for nid in snap.nodes if snap.primary(nid) == nid and nid != pid),
+                    key=lambda nid: snap.nodes[nid]["label"].casefold())
+    alias_ids = sorted((nid for nid in snap.nodes if nid != pid and snap.primary(nid) == pid),
+                       key=lambda nid: snap.nodes[nid]["label"].casefold())
+
+    with st.expander("Edit aliases & relationships", icon=":material/edit:"):
+        # --- Aliases
+        st.markdown('<div class="panel-head">Aliases</div>', unsafe_allow_html=True)
+        if alias_ids:
+            for nid in alias_ids:
+                alias = snap.nodes[nid]["label"]
+                st.caption(f"Also known as **{alias}**")
+                c1, c2 = st.columns(2)
+                if c1.button("Show this name", key=f"prim-{nid}", width="stretch",
+                             help=f"Show '{alias}' on the map instead of '{label}'"):
+                    apply_edit(lambda r: r.set_primary(nid), f"Now shown as {alias}", f"n:{nid}")
+                if c2.button("Split off", key=f"split-{nid}", width="stretch",
+                             help=f"Make '{alias}' a separate node again"):
+                    apply_edit(lambda r: r.split_alias(nid), f"{alias} is a separate node again")
+        else:
+            st.caption("No aliases yet.")
+        other = st.selectbox("Merge another node into this one", others, index=None,
+                             format_func=node_choice_label, placeholder="Pick the duplicate…",
+                             key=f"merge-pick-{pid}")
+        if other is not None:
+            other_label = snap.nodes[other]["label"]
+            show = st.radio("Name to show", [pid, other], horizontal=True, key=f"merge-name-{pid}-{other}",
+                            format_func=lambda nid: snap.nodes[nid]["label"])
+            if st.button(f"Merge {other_label} into {label}", key=f"merge-go-{pid}", width="stretch"):
+                def merge(r, other=other, show=show):
+                    r.merge_nodes(pid, other)
+                    if show != pid:
+                        r.set_primary(show)
+                apply_edit(merge, f"Merged · shown as {snap.nodes[show]['label']}", f"n:{show}")
+
+        # --- Relationships
+        st.markdown('<div class="panel-head">Relationships</div>', unsafe_allow_html=True)
+        for i, r in enumerate(d["relations"]):
+            arrow = "→" if r["direction"] == "out" else "←"
+            if st.button(f"Remove {arrow} {r['relation']}: {r['label']}", key=f"rm-{pid}-{i}-{r['id']}",
+                         width="stretch", icon=":material/close:"):
+                src, dst = (pid, r["id"]) if r["direction"] == "out" else (r["id"], pid)
+                apply_edit(lambda repo: repo.remove_relation(src, dst, r["relation"]),
+                           f"Removed '{r['relation']}'")
+        target = st.selectbox("Add a relationship with", others, index=None, format_func=node_choice_label,
+                              placeholder="Pick a node…", key=f"rel-pick-{pid}")
+        if target is not None:
+            tlabel = snap.nodes[target]["label"]
+            direction = st.radio("Direction", ["out", "in"], horizontal=True, key=f"rel-dir-{pid}",
+                                 format_func={"out": f"{label} → {tlabel}", "in": f"{tlabel} → {label}"}.get)
+            phrases = sorted({e[2] for e in snap.edges})
+            relation = st.selectbox("Relationship", phrases, index=None, accept_new_options=True,
+                                    placeholder="e.g. depends on, part of, fixes", key=f"rel-text-{pid}")
+            if st.button("Add relationship", key=f"rel-go-{pid}", width="stretch", disabled=not relation):
+                src, dst = (pid, target) if direction == "out" else (target, pid)
+
+                def add(repo, src=src, dst=dst, relation=relation):
+                    if not repo.add_relation(src, dst, relation):
+                        raise ValueError("that relationship is already there")
+                apply_edit(add, f"Added '{relation.strip().lower()}'")
+
+
 def show_entity(node_id: int) -> None:
     d = entity_detail(snap, node_id)
     if d is None:
@@ -306,6 +401,8 @@ def show_entity(node_id: int) -> None:
             if st.button("Show this chat", key=f"chat-{c['id']}", width="stretch"):
                 select(f"c:{c['id']}")
                 st.rerun()
+
+    edit_entity(d)
 
 
 def show_chat(chat_id: str) -> None:
@@ -352,6 +449,9 @@ with graph_col:
         graph=payload,
         data_key=hashlib.sha1(payload.encode()).hexdigest(),
         table=table, table_key=hashlib.sha1(table.encode()).hexdigest(), view=ss.view,
+        refreshed=ss.get("refreshed"),
+        refreshed_note=f"{sum(1 for n in graph['nodes'] if n['kind'] == 'entity')} entities · "
+                       f"{sum(1 for n in graph['nodes'] if n['kind'] == 'chat')} chats",
         dims=ss.dims, labels=labels, height=720,
         selected=ss.selected, focus=ss.focus,
         key="graph", default=None,
@@ -363,11 +463,15 @@ with graph_col:
             ss.dims = clicked["dims"]                 # the graph has already switched
         if clicked.get("view") in ("map", "table"):
             ss.view = clicked["view"]
+        if clicked.get("event") == "refresh":
+            # This run already reloaded the database; rerun once more so the graph shows the note.
+            ss.refreshed = clicked["t"]
+            st.rerun()
         if clicked.get("selected") != ss.selected:
             select(clicked.get("selected"), focus=False)
             st.rerun()
 
-with detail_col:
+with detail_col, st.container(key="detail"):
     sel = ss.selected
     if sel and sel.startswith("n:") and sel[2:].isdigit():
         show_entity(int(sel[2:]))

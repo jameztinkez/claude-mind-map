@@ -96,5 +96,5 @@ SQLite WAL coordinates through shared memory (`-shm`), and that doesn't work acr
 2. ✅ **Skill and hook**: packaged as a plugin; try it out in real Claude Code sessions.
 3. ✅ **Streamlit app**: 3D graph, colours, click-through, filters.
 4. ✅ **Importers**: backfill Claude Code transcripts, the claude.ai export, and reconciliation. Accept both `claude.ai/chat/<uuid>` and `claude.ai/code/session_<id>` links; record tools already take a `chat_url`.
-5. **Aliases and similarity**: the merge UI and chat↔chat similarity.
+5. **Aliases and similarity**: the merge UI and chat↔chat similarity. The merge UI and relationship editing are done; chat↔chat similarity is not.
 6. 🟡 **Claude Desktop chat** (server registered; skill tuning still to do): register the MCP server there and tune the skill for chat use.

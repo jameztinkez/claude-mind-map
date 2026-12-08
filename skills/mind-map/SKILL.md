@@ -32,7 +32,7 @@ generic words such as "code" or "fix".
 - **Search first.** Before creating a label you have not used in this conversation,
   call `search`. Reuse the existing label exactly, even if you would have worded it
   differently. Check the `similar` list too.
-- The user merges duplicates in the app. Avoid near-duplicates, but don't worry
+- The user merges duplicates in the app (or asks you to: use `merge_nodes`, keeping the name they want shown). Avoid near-duplicates, but don't worry
   about the odd one.
 
 ## Choosing types

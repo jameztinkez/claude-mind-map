@@ -264,6 +264,24 @@ def import_status() -> dict:
 
 
 @server.tool()
+@serialised
+def merge_nodes(keep: str, merge: str) -> dict:
+    """Merge two nodes that mean the same thing, when the user asks.
+
+    `merge` (and any aliases it has) becomes an alias of `keep`; the graph then
+    shows `keep`'s label, with both nodes' chats and relationships. Labels must
+    match existing nodes (use `search`). The user can undo it in the app.
+    """
+    r = repo()
+    a, b = r.find_node(keep), r.find_node(merge)
+    if a is None or b is None:
+        raise ValueError(f"no node called {keep if a is None else merge!r}; use search to find the exact label")
+    primary = r.merge_nodes(a["id"], b["id"])
+    row = r._node(primary)
+    return {"shown_as": row["label"], "aliases": [r._node(i)["label"] for i in r.group_ids(primary) if i != primary]}
+
+
+@server.tool()
 def open_mind_map(port: int | None = None) -> dict:
     """Open the user's mind map app (local Streamlit, http://localhost only) in their browser.
 

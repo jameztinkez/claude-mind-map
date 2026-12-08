@@ -127,6 +127,7 @@
     <button class="pill alt" id="bfit" title="Fit everything in view">Fit</button>
     <button class="pill on" id="bexit" title="Show every cluster again (Esc)" style="display:none">Exit cluster</button>
     <button class="pill warn" id="bclear" title="Clear the selection">Clear</button>
+    <button class="pill alt" id="brefresh" title="Load the latest from the mind map database">Refresh</button>
     <button class="pill alt" id="bview" title="Switch between the map and the table">Table</button>
     <button class="pill" id="bfull" title="Full screen (Esc to leave)">Full screen</button>
     <div class="seg grow"></div>
@@ -650,6 +651,12 @@
   document.getElementById("bexit").onclick = () => exitCluster(true);
   document.getElementById("bview").onclick = () => setView(view === "table" ? "map" : "table", true);
   document.getElementById("bfull").onclick = toggleFull;
+  // Any value sent to Streamlit reruns the app, which reloads the database; new and changed
+  // nodes then flow in through render() while existing ones keep their places.
+  document.getElementById("brefresh").onclick = () => {
+    document.getElementById("status").textContent = "Refreshing…";
+    setValue({ event: "refresh" });
+  };
   const KEYS = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: 10, ArrowDown: -10 };
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { exitCluster(true); return; }
@@ -690,6 +697,11 @@
     const wantView = args.view === "table" ? "table" : "map";
     if (wantView !== view || !render.done) { render.done = true; setView(wantView, false); }
     else if (view === "table") renderTable();
+    if (args.refreshed && args.refreshed !== state.refreshed) {
+      state.refreshed = args.refreshed;
+      document.getElementById("status").textContent = "Refreshed · " + args.refreshed_note;
+      setTimeout(() => { if (view === "map") document.getElementById("status").textContent = statusText(); }, 4000);
+    }
     if (args.focus && args.focus !== state.focus) {
       state.focus = args.focus;
       setTimeout(() => flyTo(args.focus), 300);
