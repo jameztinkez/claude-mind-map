@@ -90,3 +90,9 @@ Never put tokens, API keys, passwords, connection strings, signed URLs or
 personal credentials in any label, summary, title or URL. The server rejects
 them and reports what it rejected. If that happens, rephrase without the secret.
 Don't retry the same value.
+
+## Opening the app
+
+When the user asks to open, show or launch their mind map, call `open_mind_map`
+and give them the URL it returns. Call `close_mind_map` when they ask to close or
+stop it. Never start the app with shell commands.

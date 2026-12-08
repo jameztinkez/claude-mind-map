@@ -23,21 +23,21 @@ from datetime import date
 # Dark-mode steps of the validated palette (slots 1-3) plus neutral inks.
 FAMILIES: dict[str, dict] = {
     "work": {
-        "label": "Work items", "color": "#338ced",
+        "label": "Work items", "color": "#e68000",
         "types": {"jira", "issue", "ticket", "story", "epic", "task", "pr", "bug", "incident", "commit"},
     },
     "systems": {
-        "label": "Systems & code", "color": "#e76624",
+        "label": "Systems & code", "color": "#5b7cff",
         "types": {"repo", "service", "library", "environment", "doc", "api", "database", "dataset",
                   "file", "tool", "device", "platform", "infrastructure"},
     },
     "ideas": {
-        "label": "Topics & decisions", "color": "#00a888",
+        "label": "Topics & decisions", "color": "#d05090",
         "types": {"topic", "decision", "feature", "concept", "project", "requirement", "question"},
     },
     "other": {"label": "Other types", "color": "#9c9c9c", "types": set()},
 }
-CHAT_COLOR = "#efefef"
+CHAT_COLOR = "#ffcc99"
 TYPE_TO_FAMILY = {t: fam for fam, spec in FAMILIES.items() for t in spec["types"]}
 
 SOURCE_LABELS = {"claude-code": "Claude Code", "claude-desktop": "Claude Desktop", "claude-ai": "claude.ai"}

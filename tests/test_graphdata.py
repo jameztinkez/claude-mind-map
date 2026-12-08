@@ -39,7 +39,7 @@ def test_families_and_colours():
     assert family_of("jira") == "work" and family_of("service") == "systems"
     assert family_of("topic") == "ideas" and family_of("person") == "other" and family_of("new-thing") == "other"
     # Only the three all-pairs-safe hues plus neutral grey.
-    assert [f["color"] for f in FAMILIES.values()] == ["#338ced", "#e76624", "#00a888", "#9c9c9c"]
+    assert [f["color"] for f in FAMILIES.values()] == ["#e68000", "#5b7cff", "#d05090", "#9c9c9c"]
 
 
 def test_build_graph_collapses_aliases(snap):
@@ -48,7 +48,7 @@ def test_build_graph_collapses_aliases(snap):
     assert "rate limits" not in nodes
     rl = nodes["Rate Limiting"]
     assert rl["mentions"] == 3 and rl["chats"] == 2 and rl["family"] == "ideas"
-    assert nodes["PROJ-77"]["url"].endswith("/PROJ-77") and nodes["PROJ-77"]["color"] == "#338ced"
+    assert nodes["PROJ-77"]["url"].endswith("/PROJ-77") and nodes["PROJ-77"]["color"] == "#e68000"
     assert nodes["Rate limiting"]["kind"] == "chat"  # chat title
     kinds = {l["kind"] for l in g["links"]}
     assert kinds == {"relation", "mention"}

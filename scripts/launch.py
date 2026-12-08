@@ -144,6 +144,10 @@ def main(argv: list[str]) -> None:
             "--browser.gatherUsageStats", "false",
             "--server.fileWatcherType", "none",
             "--theme.base", "dark",
+            "--theme.primaryColor", "#ff9900",
+            "--theme.backgroundColor", "#000000",
+            "--theme.secondaryBackgroundColor", "#120d08",
+            "--theme.textColor", "#f7e3c4",
         ], run_env())
     raise SystemExit(f"[mind-map] unknown mode {mode!r} (use mcp, app or bootstrap)")
 

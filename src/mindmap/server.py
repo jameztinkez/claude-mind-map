@@ -10,7 +10,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
-from . import importer
+from . import appctl, importer
 from .repo import CHAT_ID_RE, Repo, chat_id_from_url
 from .session import current_session, default_source
 
@@ -261,6 +261,26 @@ def finish_import(chat_id: str, skipped: bool = False) -> dict:
 def import_status() -> dict:
     """Show how many past conversations are queued, done and skipped, by source."""
     return importer.queue_status(repo())
+
+
+@server.tool()
+def open_mind_map(port: int | None = None) -> dict:
+    """Open the user's mind map app (local Streamlit, http://localhost only) in their browser.
+
+    Use when the user asks to open, show, launch or start the mind map. Starts the
+    app if it isn't running; otherwise just opens it again. The first start installs
+    Streamlit and can take about a minute.
+    """
+    try:
+        return appctl.open_app(port)
+    except RuntimeError as e:
+        raise ToolError(str(e)) from None
+
+
+@server.tool()
+def close_mind_map() -> dict:
+    """Stop the mind map app. Use when the user asks to close, quit or stop it."""
+    return appctl.close_app()
 
 
 def main() -> None:

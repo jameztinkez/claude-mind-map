@@ -1,6 +1,6 @@
 # Claude Mind Map
 
-A local knowledge graph of your work with Claude. While a conversation is going on, Claude records topics, tickets, repositories, decisions and the relationships between them through a local MCP server. A Streamlit app (coming in phase 3) shows them as a 3D mind map.
+A local knowledge graph of your work with Claude. While a conversation is going on, Claude records topics, tickets, repositories, decisions and the relationships between them through a local MCP server. A Streamlit app shows them as a 3D or 2D mind map, styled like a starship console.
 
 See [DESIGN.md](DESIGN.md) for the full design.
 
@@ -47,17 +47,15 @@ On first start, the server creates a private virtualenv in `~/.claude-mind-map/v
 
 ## The mind map app
 
-Start it from a terminal:
+Ask Claude to **open the mind map** in any session (or run `/mind-map:open`). It starts the app if it isn't running and opens your browser at http://localhost:8501, bound to localhost only. If that port is busy, it picks the next free one. Ask Claude to close it, run `/mind-map:close`, or press **Quit** in the app's sidebar: that stops the server and shows an "offline" screen. Browsers only let a page close tabs that a script opened, so you may need to close the tab yourself. The first run installs Streamlit into the private virtualenv, which takes about a minute.
 
-```bash
-python3 scripts/launch.py app
-```
+From a terminal: `python3 scripts/launch.py app [port]`.
 
-Or run `/mind-map:open` in Claude Code. It serves on http://localhost:8501, bound to localhost only, and opens your browser. The first run installs Streamlit into the private virtualenv. Pass a port to use a different one, e.g. `python3 scripts/launch.py app 8600`.
-
-- **3D force graph** (with a 2D option). Node size grows with the number of mentions. Chats are white cubes.
-- **Colour** shows a type family: blue for work items, orange for systems and code, green for topics and decisions, grey for other types. A network graph can put any two nodes side by side, and only three hues stay distinguishable across all pairs (checked with the dataviz palette validator). Labels, the legend, tooltips and the table view show each node's exact type.
-- **Clicking a node** flies the camera to it, highlights its neighbours and opens its details: summary, link, aliases, relationships and conversations. ⌘/Ctrl-click opens the node's URL directly.
+- **3D or 2D:** the **3D** and **2D** buttons on the console frame switch views. 2D is a flat canvas you can pan and zoom. Node size grows with the number of mentions, and chats are peach capsules or cubes.
+- **Clusters:** clicking a node focuses its cluster (the nodes connected to it). Every unconnected cluster leaves the screen until you press **Exit cluster**, press Esc or click the background.
+  - Step through clusters, largest first, with ←/→ (one at a time) or ↑/↓ (ten at a time), or with the ‹ › « » buttons on the bottom bar. The side panel shows which cluster you're on, e.g. "2/14".
+- **Colour** shows a type family: orange for work items, blue for systems and code, rose for topics and decisions, grey for other types. Only three hues stay distinguishable across all pairs on the black console background (checked with the dataviz palette validator). The console's own frame colours are decoration only. Labels, the legend, tooltips and the table view show each node's exact type.
+- **Clicking a node** also highlights its neighbours and opens its details: summary, link, aliases, relationships and conversations. ⌘/Ctrl-click opens the node's URL directly.
 - **Opening conversations:** claude.ai chats open by URL. Claude Code sessions show their `claude --resume` command, and on macOS there's a **Resume in Terminal** button.
 - **Filters:** source, type, project, model, date range and minimum mentions. You can also search, hide chats (entities discussed together are then linked directly) and switch to a table view.
 - **Works offline:** the graph library is bundled locally in `src/mindmap/app/component/vendor.js`. To rebuild it, run `npm install && npm run build` in `tools/vendor`.

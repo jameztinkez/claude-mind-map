@@ -5,39 +5,137 @@
 <title>Mind map graph</title>
 <style>
   :root {
-    --surface: #191919;
-    --text-primary: #efefef;
-    --text-secondary: #9c9c9c;
-    --border: rgba(255, 255, 255, 0.10);
+    --bg: #000000;
+    --ink: #f7e3c4;          /* primary text ink */
+    --ink-2: #c9a678;        /* secondary text ink */
+    /* Console chrome colours (interface only, never data) */
+    --c-orange: #ff9900;
+    --c-peach: #ffcc99;
+    --c-lilac: #cc99cc;
+    --c-violet: #9999ff;
+    --c-sky: #99ccff;
+    --c-tan: #ffcc66;
+    --c-red: #cc6666;
+    --font: "Antonio", "Oswald", "Avenir Next Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+    --rail: 112px;
+    --top: 40px;
+    --bottom: 30px;
+    --gap: 6px;
   }
-  html, body { margin: 0; padding: 0; background: var(--surface); overflow: hidden;
-               font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-  #graph { width: 100%; }
-  .tip { background: #0b0b0b; color: var(--text-primary); border: 1px solid var(--border);
-         border-radius: 6px; padding: 6px 8px; font-size: 12px; line-height: 1.4; max-width: 320px; }
-  .tip .meta { color: var(--text-secondary); }
-  .tip .sw { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
-  #hint { position: absolute; left: 10px; bottom: 8px; color: var(--text-secondary); font-size: 11px;
-          pointer-events: none; }
-  #empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
-           color: var(--text-secondary); font-size: 14px; text-align: center; padding: 24px; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); overflow: hidden; color: var(--ink);
+               font-family: var(--font); font-stretch: condensed; text-transform: uppercase; letter-spacing: .04em; }
+  #frame { position: relative; width: 100%; }
+
+  /* Elbows: a thick rounded corner joining the rail to the top/bottom bars. */
+  .elbow { position: absolute; left: 0; width: calc(var(--rail) + 30px); height: calc(var(--top) + 26px);
+           background: var(--c-orange); }
+  .elbow::after { content: ""; position: absolute; left: var(--rail); right: 0; background: var(--bg); }
+  .elbow.tl { top: 0; border-top-left-radius: 46px; }
+  .elbow.tl::after { top: var(--top); bottom: 0; border-top-left-radius: 24px; }
+  .elbow.bl { bottom: 0; height: calc(var(--bottom) + 26px); border-bottom-left-radius: 40px; background: var(--c-lilac); }
+  .elbow.bl::after { bottom: var(--bottom); top: 0; border-bottom-left-radius: 22px; }
+
+  .bar { position: absolute; left: calc(var(--rail) + 30px + var(--gap)); right: 0; display: flex; gap: var(--gap);
+         align-items: stretch; }
+  .bar.top { top: 0; height: var(--top); }
+  .bar.bottom { bottom: 0; height: var(--bottom); }
+  .seg { background: var(--c-peach); min-width: 24px; }
+  .seg.grow { flex: 1; }
+  .seg.cap { width: 34px; border-radius: 0 999px 999px 0; }
+  .label { display: flex; align-items: center; padding: 0 10px; color: var(--c-orange); font-size: 24px;
+           white-space: nowrap; letter-spacing: .08em; }
+  .label.small { font-size: 13px; color: var(--ink-2); }
+
+  button.pill { border: 0; cursor: pointer; font: inherit; text-transform: inherit; letter-spacing: .08em;
+                font-size: 15px; color: #000; padding: 0 16px 0 18px; display: flex; align-items: flex-end;
+                justify-content: flex-end; padding-bottom: 4px; min-width: 64px; background: var(--c-violet); }
+  button.pill:hover { filter: brightness(1.15); }
+  button.pill:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  button.pill.on { background: var(--c-orange); }
+  button.pill { white-space: nowrap; }
+  button.pill.alt { background: var(--c-sky); }
+  button.pill.warn { background: var(--c-red); }
+  button.pill.nav { background: var(--c-tan); min-width: 40px; padding: 0 12px; font-size: 18px; line-height: 1;
+                    align-items: center; justify-content: center; padding-bottom: 0; }
+
+  .rail { position: absolute; left: 0; width: var(--rail); top: calc(var(--top) + 26px + var(--gap));
+          bottom: calc(var(--bottom) + 26px + var(--gap)); display: flex; flex-direction: column; gap: var(--gap); }
+  .block { background: var(--c-lilac); color: #000; display: flex; flex-direction: column; justify-content: flex-end;
+           align-items: flex-end; padding: 4px 8px; font-size: 13px; line-height: 1.1; min-height: 46px; }
+  .block b { font-size: 22px; font-weight: 400; }
+  .block.peach { background: var(--c-peach); }
+  .block.sky { background: var(--c-sky); }
+  .block.tan { background: var(--c-tan); }
+  .block.orange { background: var(--c-orange); }
+  .block.grow { flex: 1; min-height: 20px; }
+
+  #graph { position: absolute; left: calc(var(--rail) + 14px); right: 0; top: calc(var(--top) + 10px);
+           bottom: calc(var(--bottom) + 10px); overflow: hidden; }
+
+  .tip { background: #000; color: var(--ink); border-left: 6px solid var(--c-orange); padding: 6px 10px;
+         font-family: var(--font); font-stretch: condensed; text-transform: none; letter-spacing: .02em;
+         font-size: 13px; line-height: 1.35; max-width: 320px; }
+  .tip b { text-transform: uppercase; letter-spacing: .06em; font-weight: 500; }
+  .tip .meta { color: var(--ink-2); text-transform: uppercase; font-size: 11px; letter-spacing: .08em; }
+  .tip .sw { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+  #empty { position: absolute; left: calc(var(--rail) + 14px); right: 0; top: calc(var(--top) + 10px);
+           bottom: calc(var(--bottom) + 10px); pointer-events: none; display: none; align-items: center; justify-content: center;
+           color: var(--c-orange); font-size: 20px; text-align: center; letter-spacing: .1em; }
 </style>
 </head>
 <body>
-<div id="graph"></div>
-<div id="hint">Drag to rotate · scroll to zoom · click to select · ⌘/Ctrl-click to open link</div>
-<div id="empty">Nothing to show yet.<br>Record something with the mind-map tools, or widen the filters.</div>
+<div id="frame">
+  <div class="elbow tl"></div>
+  <div class="bar top">
+    <button class="pill" id="b3d" title="Three-dimensional view">3D</button>
+    <button class="pill" id="b2d" title="Flat two-dimensional view">2D</button>
+    <button class="pill alt" id="bfit" title="Fit everything in view">Fit</button>
+    <button class="pill on" id="bexit" title="Show every cluster again (Esc)" style="display:none">Exit cluster</button>
+    <button class="pill warn" id="bclear" title="Clear the selection">Clear</button>
+    <div class="seg grow"></div>
+    <div class="label">Mind map · network</div>
+    <div class="seg cap" style="background: var(--c-lilac)"></div>
+  </div>
+  <div class="rail">
+    <div class="block"><span>Nodes</span><b id="r-nodes">0</b></div>
+    <div class="block peach"><span>Links</span><b id="r-links">0</b></div>
+    <div class="block sky"><span>Chats</span><b id="r-chats">0</b></div>
+    <div class="block tan"><span>Mode</span><b id="r-mode">3D</b></div>
+    <div class="block"><span id="r-cl-label">Clusters</span><b id="r-clusters">0</b></div>
+    <div class="block orange grow"></div>
+  </div>
+  <div id="graph"></div>
+  <div id="empty">No data in range<br><span style="font-size:13px;color:var(--ink-2)">Record with the mind-map tools or widen the filters</span></div>
+  <div class="elbow bl"></div>
+  <div class="bar bottom">
+    <div class="seg" style="width:90px; background: var(--c-tan)"></div>
+    <button class="pill nav" id="nprev10" title="Back 10 clusters (↓)">«</button>
+    <button class="pill nav" id="nprev" title="Previous cluster (←)">‹</button>
+    <button class="pill nav" id="nnext" title="Next cluster (→)">›</button>
+    <button class="pill nav" id="nnext10" title="Forward 10 clusters (↑)">»</button>
+    <div class="label small" id="status"></div>
+    <div class="seg grow" style="background: var(--c-violet)"></div>
+    <div class="seg cap" style="background: var(--c-peach)"></div>
+  </div>
+</div>
 <script src="vendor.js"></script>
 <script>
 (function () {
   "use strict";
-  const { ForceGraph3D, SpriteText, THREE, forceX, forceY, forceZ } = window.MindMapVendor;
+  const V = window.MindMapVendor;
+  const INK = "#f7e3c4", INK2 = "#c9a678", BG = "#000000", CHAT = "#ffcc99";
+  const FONT = '"Antonio", "Oswald", "Avenir Next Condensed", "Arial Narrow", "Helvetica Neue", sans-serif';
 
   // ---- Streamlit component protocol (no npm runtime needed) ----------------
   function send(type, data) {
     window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data || {}), "*");
   }
-  function setValue(value) { send("streamlit:setComponentValue", { value: value, dataType: "json" }); }
+  // Every message carries the whole state, so Streamlit (which only sees the latest value) never misses one.
+  function setValue(value) {
+    const v = Object.assign({ t: Date.now(), selected: state.selected, dims: mode }, value);
+    send("streamlit:setComponentValue", { value: v, dataType: "json" });
+  }
   function setHeight(h) { send("streamlit:setFrameHeight", { height: h }); }
 
   function esc(s) {
@@ -46,82 +144,128 @@
   }
   function safeUrl(u) { return typeof u === "string" && /^https?:\/\//i.test(u) ? u : null; }
 
-  // ---- Graph ---------------------------------------------------------------
+  // ---- State ---------------------------------------------------------------
+  const frame = document.getElementById("frame");
   const el = document.getElementById("graph");
-  let graph = null;
-  let state = { dataKey: null, dims: 3, labels: "top", selected: null, focus: null, height: 720 };
+  let graph = null, mode = null, raw = null, dataKey = null, needFit = true;
+  let state = { labels: "top", selected: null, focus: null, height: 720 };
   let highlight = new Set();
-  let needFit = true;
-  const geo = {
-    sphere: new THREE.SphereGeometry(1, 20, 14),
-    box: new THREE.BoxGeometry(1.5, 1.5, 1.5),
-  };
-  const materials = new Map();  // color -> {full, dim}
-
-  function material(color, dim) {
-    if (!materials.has(color)) {
-      materials.set(color, {
-        full: new THREE.MeshLambertMaterial({ color: color, transparent: true, opacity: 0.95 }),
-        dim: new THREE.MeshLambertMaterial({ color: color, transparent: true, opacity: 0.15 }),
-      });
-    }
-    return materials.get(color)[dim ? "dim" : "full"];
-  }
-
-  function radius(node) { return 2 + 1.6 * Math.sqrt(node.val || 1); }
-
-  function labelled(node, topSet) {
-    if (state.labels === "none") return node.id === state.selected;
-    if (state.labels === "all") return true;
-    return topSet.has(node.id) || node.id === state.selected || highlight.has(node.id);
-  }
-
   let topSet = new Set();
-  function computeTop(nodes) {
-    const ents = nodes.filter(n => n.kind === "entity").sort((a, b) => b.val - a.val);
-    topSet = new Set(ents.slice(0, 40).map(n => n.id));
-  }
-
-  function nodeObject(node) {
-    const dim = highlight.size > 0 && !highlight.has(node.id);
-    const group = new THREE.Group();
-    const r = radius(node);
-    const mesh = new THREE.Mesh(node.kind === "chat" ? geo.box : geo.sphere, material(node.color, dim));
-    mesh.scale.setScalar(node.kind === "chat" ? r * 0.8 : r);
-    group.add(mesh);
-    if (labelled(node, topSet)) {
-      const text = node.label.length > 40 ? node.label.slice(0, 39) + "…" : node.label;
-      const sprite = new SpriteText(text);
-      sprite.color = dim ? "rgba(239,239,239,0.25)" : "#efefef";   // text ink, never series colour
-      sprite.fontFace = "system-ui, -apple-system, Segoe UI, sans-serif";
-      sprite.textHeight = node.kind === "chat" ? 2.6 : Math.min(3 + node.val * 0.45, 7);
-      sprite.backgroundColor = false;
-      sprite.position.set(0, r + sprite.textHeight * 0.9, 0);
-      sprite.material.depthWrite = false;
-      group.add(sprite);
-    }
-    return group;
-  }
-
-  function tooltip(node) {
-    const meta = node.kind === "chat"
-      ? esc((node.source || "") + (node.url ? " · has link" : ""))
-      : esc(node.type) + " · " + node.mentions + " mention" + (node.mentions === 1 ? "" : "s") +
-        " in " + node.chats + " chat" + (node.chats === 1 ? "" : "s");
-    return '<div class="tip"><div><span class="sw" style="background:' + esc(node.color) + '"></span>' +
-      "<b>" + esc(node.label) + "</b></div><div class=meta>" + meta + "</div>" +
-      (node.summary ? "<div>" + esc(node.summary) + "</div>" : "") + "</div>";
-  }
+  let componentOf = new Map();   // node id -> cluster index (connected component), largest first
+  let clusters = [];             // arrays of node ids, largest cluster first
+  let clusterIndex = -1;         // which cluster is on screen, -1 = all
+  let cluster = null;            // Set of node ids shown while focused on one cluster
 
   const LINK = {
-    relation: { color: "#9c9c9c", width: l => 0.6 + Math.min(Math.log2(1 + l.weight), 3) * 0.5 },
-    mention: { color: "#474747", width: () => 0.3 },
-    co: { color: "#474747", width: l => 0.3 + Math.min(l.weight, 5) * 0.15 },
+    relation: { color: "#c9a678", width: l => 0.6 + Math.min(Math.log2(1 + l.weight), 3) * 0.5 },
+    mention: { color: "#4d4033", width: () => 0.35 },
+    co: { color: "#4d4033", width: l => 0.35 + Math.min(l.weight, 5) * 0.15 },
   };
+  const DIM_LINK = "#1c1712";
+
+  function nodeShown(n) { return !cluster || cluster.has(n.id); }
+  function linkShown(l) { const [a, b] = linkEnds(l); return !cluster || (cluster.has(a) && cluster.has(b)); }
+  function computeComponents(data) {
+    const parent = new Map(data.nodes.map(n => [n.id, n.id]));
+    const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
+    data.links.forEach(l => {
+      const [a, b] = linkEnds(l);
+      if (parent.has(a) && parent.has(b)) parent.set(find(a), find(b));
+    });
+    const groups = new Map();
+    data.nodes.forEach(n => {
+      const root = find(n.id);
+      if (!groups.has(root)) groups.set(root, []);
+      groups.get(root).push(n);
+    });
+    // Largest first; ties broken by the cluster's busiest node so the order is stable.
+    const weight = g => g.reduce((m, n) => Math.max(m, n.val || 0), 0);
+    clusters = [...groups.values()].sort((a, b) => b.length - a.length || weight(b) - weight(a))
+      .map(g => g.map(n => n.id));
+    componentOf = new Map();
+    clusters.forEach((ids, i) => ids.forEach(id => componentOf.set(id, i)));
+    return clusters.length;
+  }
+  function membersOf(id) { return new Set(clusters[componentOf.get(id)] || [id]); }
+  function updateCounts() {
+    const d = graph.graphData();
+    const nodes = d.nodes.filter(nodeShown);
+    document.getElementById("r-nodes").textContent = nodes.filter(n => n.kind === "entity").length;
+    document.getElementById("r-chats").textContent = nodes.filter(n => n.kind === "chat").length;
+    document.getElementById("r-links").textContent = d.links.filter(linkShown).length;
+    document.getElementById("bexit").style.display = cluster ? "" : "none";
+    document.getElementById("r-cl-label").textContent = cluster ? "Cluster" : "Clusters";
+    document.getElementById("r-clusters").textContent = cluster
+      ? (clusterIndex + 1) + "/" + clusters.length : clusters.length;
+    document.getElementById("bfit").style.display = cluster ? "none" : "";
+  }
+  // Focus on the selected node's cluster: everything not connected to it leaves the screen.
+  function enterCluster(id) {
+    const members = membersOf(id);
+    clusterIndex = componentOf.has(id) ? componentOf.get(id) : -1;
+    if (clusters.length <= 1) { cluster = null; clusterIndex = -1; }   // one big cluster: nothing to hide
+    else { cluster = members; }
+    applyVisibility();
+  }
+  function exitCluster(refit) {
+    if (!cluster) return;
+    cluster = null;
+    clusterIndex = -1;
+    applyVisibility();
+    if (refit) graph.zoomToFit(600, 30);
+  }
+  // Step through clusters (largest first) without selecting anything.
+  function goCluster(step) {
+    if (!graph || clusters.length < 2) return;
+    const n = clusters.length;
+    const from = clusterIndex < 0 ? (step > 0 ? -1 : 0) : clusterIndex;
+    clusterIndex = ((from + step) % n + n) % n;
+    needFit = false;
+    cluster = new Set(clusters[clusterIndex]);
+    if (state.selected) {
+      state.selected = null;
+      setValue({ event: "select", selected: null });
+    }
+    highlight = new Set();
+    applyVisibility();
+    restyle();
+    setTimeout(() => graph.zoomToFit(600, 40, nodeShown), 30);
+  }
+  function applyVisibility() {
+    graph.nodeVisibility(nodeShown).linkVisibility(linkShown);
+    updateCounts();
+  }
+
   function linkEnds(l) {
     return [typeof l.source === "object" ? l.source.id : l.source,
             typeof l.target === "object" ? l.target.id : l.target];
   }
+  function linkColor(l) {
+    const [a, b] = linkEnds(l);
+    const on = highlight.size === 0 || (highlight.has(a) && highlight.has(b));
+    return on ? LINK[l.kind].color : DIM_LINK;
+  }
+  function computeTop(nodes) {
+    const ents = nodes.filter(n => n.kind === "entity").sort((a, b) => b.val - a.val);
+    topSet = new Set(ents.slice(0, 40).map(n => n.id));
+  }
+  function labelled(node) {
+    if (state.labels === "none") return node.id === state.selected;
+    if (state.labels === "all") return true;
+    return topSet.has(node.id) || node.id === state.selected || highlight.has(node.id);
+  }
+  function short(label) { return label.length > 40 ? label.slice(0, 39) + "…" : label; }
+
+  function tooltip(node) {
+    const meta = node.kind === "chat"
+      ? esc("chat · " + (node.source || "") + (node.url ? " · has link" : ""))
+      : esc(node.type) + " · " + node.mentions + " mention" + (node.mentions === 1 ? "" : "s") +
+        " · " + node.chats + " chat" + (node.chats === 1 ? "" : "s");
+    return '<div class="tip"><div><span class="sw" style="background:' + esc(node.color) + '"></span>' +
+      "<b>" + esc(node.label) + "</b></div><div class=meta>" + meta + "</div>" +
+      (node.summary ? "<div>" + esc(node.summary) + "</div>" : "") + "</div>";
+  }
+  function linkTip(l) { return l.label ? '<div class="tip">' + esc(l.label) + "</div>" : ""; }
 
   function neighbours(id) {
     const s = new Set([id]);
@@ -133,115 +277,250 @@
     return s;
   }
 
-  function refreshStyles() {
-    graph.nodeThreeObject(graph.nodeThreeObject())
-         .linkColor(graph.linkColor())
-         .linkWidth(graph.linkWidth());
+  // ---- 3D renderer -----------------------------------------------------------
+  const geo = { sphere: new V.THREE.SphereGeometry(1, 20, 14), box: new V.THREE.BoxGeometry(1.5, 1.1, 1.1) };
+  const materials = new Map();
+  function material(color, dim) {
+    if (!materials.has(color)) {
+      materials.set(color, {
+        full: new V.THREE.MeshLambertMaterial({ color: color, transparent: true, opacity: 0.95 }),
+        dim: new V.THREE.MeshLambertMaterial({ color: color, transparent: true, opacity: 0.14 }),
+      });
+    }
+    return materials.get(color)[dim ? "dim" : "full"];
+  }
+  function radius3(node) { return 2 + 1.6 * Math.sqrt(node.val || 1); }
+  function textHeight3(node) { return node.kind === "chat" ? 2.6 : Math.min(3 + node.val * 0.45, 7); }
+  function nodeObject3(node) {
+    const dim = highlight.size > 0 && !highlight.has(node.id);
+    const group = new V.THREE.Group();
+    const r = radius3(node);
+    const mesh = new V.THREE.Mesh(node.kind === "chat" ? geo.box : geo.sphere, material(node.color, dim));
+    mesh.scale.setScalar(node.kind === "chat" ? r * 0.85 : r);
+    group.add(mesh);
+    if (labelled(node)) {
+      const sprite = new V.SpriteText(short(node.label).toUpperCase());
+      sprite.color = dim ? "rgba(247,227,196,0.22)" : (node.id === state.selected ? "#ffffff" : INK);
+      sprite.fontFace = FONT;
+      sprite.fontWeight = "500";
+      sprite.textHeight = textHeight3(node);
+      sprite.backgroundColor = false;
+      sprite.position.set(0, r + sprite.textHeight * 0.9, 0);
+      sprite.material.depthWrite = false;
+      group.add(sprite);
+    }
+    return group;
+  }
+  function create3() {
+    graph = V.ForceGraph3D({ controlType: "orbit" })(el)
+      .backgroundColor(BG).showNavInfo(false).nodeId("id")
+      .nodeThreeObject(nodeObject3)
+      .linkDirectionalArrowLength(l => l.kind === "relation" ? 3 : 0)
+      .linkDirectionalArrowColor(() => INK2)
+      .linkOpacity(0.75);
+    graph.d3Force("charge").strength(-60);
+    graph.d3Force("link").distance(l => l.kind === "mention" ? 45 : 30);
+    graph.d3Force("x", V.forceX(0).strength(0.04)).d3Force("y", V.forceY(0).strength(0.04))
+         .d3Force("z", V.forceZ(0).strength(0.04));
+  }
+
+  // ---- 2D renderer -----------------------------------------------------------
+  function radius2(node) { return 3 + 1.5 * Math.sqrt(node.val || 1); }
+  function draw2(node, ctx, scale) {
+    const dim = highlight.size > 0 && !highlight.has(node.id);
+    const r = radius2(node);
+    ctx.globalAlpha = dim ? 0.16 : 1;
+    ctx.fillStyle = node.color;
+    ctx.beginPath();
+    if (node.kind === "chat") {
+      const w = r * 2.2, h = r * 1.4;   // console-style capsule
+      ctx.roundRect(node.x - w / 2, node.y - h / 2, w, h, h / 2);
+    } else {
+      ctx.arc(node.x, node.y, r, 0, 2 * Math.PI);
+    }
+    ctx.fill();
+    if (node.id === state.selected) {
+      ctx.lineWidth = 2 / scale;
+      ctx.strokeStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, r + 4 / scale, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
+    if (labelled(node)) {
+      const size = (10 + Math.min(node.val || 1, 8) * 0.6) / scale;
+      ctx.font = `500 ${size}px ${FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = node.id === state.selected ? "#ffffff" : INK;
+      ctx.fillText(short(node.label).toUpperCase(), node.x, node.y + r + 2 / scale);
+    }
+    ctx.globalAlpha = 1;
+  }
+  function hitArea2(node, color, ctx) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, radius2(node) + 2, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  function create2() {
+    graph = V.ForceGraph()(el)
+      .backgroundColor(BG).nodeId("id").autoPauseRedraw(false)
+      .nodeCanvasObject(draw2).nodePointerAreaPaint(hitArea2)
+      .linkDirectionalArrowLength(l => l.kind === "relation" ? 5 : 0)
+      .linkDirectionalArrowRelPos(1);
+    graph.d3Force("charge").strength(-90);
+    graph.d3Force("link").distance(l => l.kind === "mention" ? 50 : 36);
+    graph.d3Force("x", V.forceX(0).strength(0.05)).d3Force("y", V.forceY(0).strength(0.05));
+  }
+
+  // ---- Shared ------------------------------------------------------------------
+  function create(dims) {
+    if (graph) {
+      try { graph._destructor(); } catch (e) { /* older builds */ }
+      el.querySelectorAll("canvas, .scene-container, .force-graph-container").forEach(n => n.remove());
+      el.innerHTML = "";
+    }
+    mode = dims;
+    const keepCluster = state.selected ? -1 : clusterIndex;   // stay on the same cluster across 2D/3D
+    dims === 3 ? create3() : create2();
+    graph
+      .width(el.clientWidth).height(el.clientHeight)
+      .nodeLabel(tooltip).linkLabel(linkTip)
+      .linkColor(linkColor).linkWidth(l => LINK[l.kind].width(l))
+      .linkDirectionalArrowColor(() => INK2)
+      .warmupTicks(80).cooldownTime(2500)
+      .onEngineStop(() => { if (needFit) { needFit = false; graph.zoomToFit(600, 30, nodeShown); } })
+      .onNodeClick((node, event) => {
+        const url = safeUrl(node.url);
+        if (url && (event.metaKey || event.ctrlKey)) { window.open(url, "_blank", "noopener,noreferrer"); return; }
+        select(node.id, true);
+        setValue({ event: "select", selected: node.id });
+      })
+      .onBackgroundClick(() => { select(null, false); exitCluster(true); setValue({ event: "select", selected: null }); });
+    document.getElementById("b3d").classList.toggle("on", dims === 3);
+    document.getElementById("b2d").classList.toggle("on", dims === 2);
+    document.getElementById("r-mode").textContent = dims + "D";
+    document.getElementById("status").textContent = dims === 3
+      ? "Drag to rotate · click to focus a cluster · ←/→ next cluster · ↑/↓ jump 10 · Esc shows all"
+      : "Drag to pan · click to focus a cluster · ←/→ next cluster · ↑/↓ jump 10 · Esc shows all";
+    if (raw) {
+      needFit = true;
+      load(JSON.parse(raw), false);
+      if (keepCluster >= 0 && keepCluster < clusters.length) {
+        clusterIndex = keepCluster;
+        cluster = new Set(clusters[keepCluster]);
+        applyVisibility();
+      }
+    }
+  }
+
+  function load(data, keepPositions) {
+    if (keepPositions) {
+      const old = new Map(graph.graphData().nodes.map(n => [n.id, n]));
+      let reused = 0;
+      data.nodes.forEach(n => {
+        const o = old.get(n.id);
+        if (o) { ["x", "y", "z", "vx", "vy", "vz"].forEach(k => { if (o[k] !== undefined) n[k] = o[k]; }); reused++; }
+      });
+      if (reused < data.nodes.length / 2) needFit = true;
+    }
+    computeTop(data.nodes);
+    document.getElementById("r-clusters").textContent = computeComponents(data);
+    graph.graphData(data);
+    document.getElementById("empty").style.display = data.nodes.length ? "none" : "flex";
+    if (state.selected && !data.nodes.some(n => n.id === state.selected)) state.selected = null;
+    highlight = state.selected ? neighbours(state.selected) : new Set();
+    if (state.selected) enterCluster(state.selected); else { cluster = null; applyVisibility(); }
+    restyle();
+  }
+
+  function restyle() {
+    if (mode === 3) graph.nodeThreeObject(graph.nodeThreeObject());
+    graph.linkColor(graph.linkColor()).linkWidth(graph.linkWidth());
   }
 
   function select(id, fly) {
     state.selected = id;
     highlight = id ? neighbours(id) : new Set();
-    refreshStyles();
+    if (id) enterCluster(id);
+    restyle();
     if (id && fly) flyTo(id);
   }
 
   function flyTo(id) {
+    needFit = false;   // a pending automatic fit must not override (or fight) this camera move
     const node = graph.graphData().nodes.find(n => n.id === id);
     if (!node || node.x === undefined) return;
-    const dist = 200;
-    const len = Math.hypot(node.x, node.y, node.z || 0) || 1;
-    const ratio = 1 + dist / len;
-    graph.cameraPosition(
-      { x: node.x * ratio, y: node.y * ratio, z: (node.z || 0) * ratio + (state.dims === 2 ? dist : 0) },
-      node, 900);
+    if (mode === 2) {
+      // Zoom in so the node and its label fill a good part of the view; never zoom out.
+      graph.centerAt(node.x, node.y, 800);
+      graph.zoom(Math.max(graph.zoom(), 6), 800);
+      return;
+    }
+    // Close enough to read the label: a few node-widths away, and never further than we already are.
+    const cam = graph.camera().position;
+    const nz = node.z || 0;
+    let dx = cam.x - node.x, dy = cam.y - node.y, dz = cam.z - nz;
+    const current = Math.hypot(dx, dy, dz) || 1;
+    // Near enough to read, far enough that the node and its whole label fit in the view.
+    const camera = graph.camera();
+    const span = 2 * Math.tan((camera.fov * Math.PI / 180) / 2);       // visible height per unit distance
+    const r = radius3(node), th = textHeight3(node);
+    const labelWidth = short(node.label).length * th * 0.62;
+    const fitWidth = (Math.max(labelWidth, r * 2) * 1.5) / (span * camera.aspect);
+    const fitHeight = ((r + th) * 2 * 1.8) / span;
+    const dist = Math.min(current, Math.max(fitWidth, fitHeight, 25));
+    dx /= current; dy /= current; dz /= current;   // keep the current viewing angle
+    graph.cameraPosition({ x: node.x + dx * dist, y: node.y + dy * dist, z: nz + dz * dist },
+                         { x: node.x, y: node.y, z: nz }, 900);
   }
 
-  function create() {
-    graph = ForceGraph3D({ controlType: "orbit" })(el)
-      .backgroundColor("#191919")
-      .showNavInfo(false)
-      .nodeId("id")
-      .nodeThreeObject(nodeObject)
-      .nodeLabel(tooltip)
-      .linkLabel(l => l.label ? '<div class="tip">' + esc(l.label) + "</div>" : "")
-      .linkColor(l => {
-        const [a, b] = linkEnds(l);
-        const on = highlight.size === 0 || (highlight.has(a) && highlight.has(b));
-        return on ? LINK[l.kind].color : "#262626";
-      })
-      .linkOpacity(0.7)
-      .linkWidth(l => LINK[l.kind].width(l))
-      .linkDirectionalArrowLength(l => l.kind === "relation" ? 3 : 0)
-      .linkDirectionalArrowRelPos(1)
-      .linkDirectionalArrowColor(() => "#9c9c9c")
-      .onNodeClick((node, event) => {
-        const url = safeUrl(node.url);
-        if (url && (event.metaKey || event.ctrlKey)) {
-          window.open(url, "_blank", "noopener,noreferrer");
-          return;
-        }
-        select(node.id, true);
-        setValue({ selected: node.id, t: Date.now() });
-      })
-      .onBackgroundClick(() => {
-        select(null, false);
-        setValue({ selected: null, t: Date.now() });
-      });
-    // Lay out before the first frame, then settle briefly, so the map opens framed.
-    graph.warmupTicks(80).cooldownTime(2500).onEngineStop(() => {
-      if (needFit) { needFit = false; graph.zoomToFit(600, 30); }
-    });
-    graph.d3Force("charge").strength(-60);
-    // Gentle pull to the centre so separate clusters (unrelated chats) stay in view.
-    graph.d3Force("x", forceX(0).strength(0.04)).d3Force("y", forceY(0).strength(0.04))
-         .d3Force("z", forceZ(0).strength(0.04));
-    graph.d3Force("link").distance(l => l.kind === "mention" ? 45 : 30);
+  function size(height) {
+    state.height = height;
+    frame.style.height = height + "px";
+    setHeight(height);
+    if (graph) graph.width(el.clientWidth).height(el.clientHeight);
   }
+
+  // The user moving the view themselves also cancels the pending automatic fit.
+  ["pointerdown", "wheel"].forEach(t => el.addEventListener(t, () => { needFit = false; }, { passive: true }));
+
+  // ---- Controls ------------------------------------------------------------
+  document.getElementById("b3d").onclick = () => { if (mode !== 3) { create(3); setValue({ event: "dims", dims: 3 }); } };
+  document.getElementById("b2d").onclick = () => { if (mode !== 2) { create(2); setValue({ event: "dims", dims: 2 }); } };
+  document.getElementById("bfit").onclick = () => graph && graph.zoomToFit(600, 30);
+  document.getElementById("bclear").onclick = () => { select(null, false); exitCluster(true); setValue({ event: "select", selected: null }); };
+  document.getElementById("bexit").onclick = () => exitCluster(true);
+  const KEYS = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: 10, ArrowDown: -10 };
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { exitCluster(true); return; }
+    if (e.key in KEYS && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); goCluster(KEYS[e.key]); }
+  });
+  document.getElementById("nprev").onclick = () => goCluster(-1);
+  document.getElementById("nnext").onclick = () => goCluster(1);
+  document.getElementById("nprev10").onclick = () => goCluster(-10);
+  document.getElementById("nnext10").onclick = () => goCluster(10);
 
   // Exposed for debugging from the browser console.
-  window.mindMap = { get graph() { return graph; }, state: () => state, select: (id) => { select(id, true); setValue({ selected: id, t: Date.now() }); } };
+  window.mindMap = { get graph() { return graph; }, mode: () => mode, state: () => state, cluster: () => cluster && [...cluster], go: goCluster, clusters: () => clusters.length,
+                     select: (id) => { select(id, true); setValue({ event: "select", selected: id }); } };
 
   function render(args) {
     const height = args.height || 720;
-    if (!graph) create();
-    if (height !== state.height || !el.dataset.sized) {
-      state.height = height;
-      el.dataset.sized = "1";
-      graph.width(el.clientWidth || window.innerWidth).height(height);
-      setHeight(height);
+    if (height !== state.height || !frame.style.height) size(height);
+    const dims = args.dims === 2 ? 2 : 3;
+    if (dims !== mode) {
+      raw = args.graph; dataKey = args.data_key;
+      create(dims);
+    } else if (args.data_key !== dataKey) {
+      raw = args.graph; dataKey = args.data_key;
+      load(JSON.parse(raw), true);
     }
-    let restyle = false;
-    if (args.data_key !== state.dataKey) {
-      // Keep positions of nodes that survive, so filter changes don't re-scramble the map.
-      const old = new Map(graph.graphData().nodes.map(n => [n.id, n]));
-      const data = JSON.parse(args.graph);
-      let reused = 0;
-      data.nodes.forEach(n => {
-        const o = old.get(n.id);
-        if (o) { n.x = o.x; n.y = o.y; n.z = o.z; n.vx = o.vx; n.vy = o.vy; n.vz = o.vz; reused++; }
-      });
-      // Re-frame the camera when most of what is shown is new (first load, big filter change).
-      if (reused < data.nodes.length / 2) needFit = true;
-      computeTop(data.nodes);
-      graph.graphData(data);
-      state.dataKey = args.data_key;
-      document.getElementById("empty").style.display = data.nodes.length ? "none" : "flex";
-      if (state.selected && !data.nodes.some(n => n.id === state.selected)) state.selected = null;
-      restyle = true;
-    }
-    if (args.dims !== state.dims) {
-      state.dims = args.dims;
-      graph.numDimensions(args.dims);
-      needFit = true;
-    }
-    if (args.labels !== state.labels) { state.labels = args.labels; restyle = true; }
+    if (args.labels !== state.labels) { state.labels = args.labels; restyle(); }
     if ((args.selected || null) !== state.selected) {
+      const had = state.selected;
       select(args.selected || null, !!args.selected);
-      restyle = false;
-    } else if (restyle) {
-      highlight = state.selected ? neighbours(state.selected) : new Set();
-      refreshStyles();
+      if (!args.selected && had) exitCluster(true);
     }
     if (args.focus && args.focus !== state.focus) {
       state.focus = args.focus;
@@ -252,7 +531,7 @@
   window.addEventListener("message", (event) => {
     if (event.data && event.data.type === "streamlit:render") render(event.data.args || {});
   });
-  window.addEventListener("resize", () => { if (graph) graph.width(el.clientWidth || window.innerWidth); });
+  window.addEventListener("resize", () => { if (graph) graph.width(el.clientWidth).height(el.clientHeight); });
   send("streamlit:componentReady", { apiVersion: 1 });
 })();
 </script>

@@ -18,6 +18,7 @@ from pathlib import Path
 import streamlit as st
 import streamlit.components.v1 as components
 
+from mindmap import appctl
 from mindmap.config import db_path
 from mindmap.db import ForeignHostError, connect
 from mindmap.graphdata import (
@@ -33,12 +34,62 @@ graph_component = components.declare_component("mind_map_graph", path=str(COMPON
 
 st.markdown("""
 <style>
-  .block-container { padding-top: 3.6rem; padding-bottom: 1rem; }
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 8px 0; font-size: 0.85rem; }
+  :root { --c-orange: #ff9900; --c-peach: #ffcc99; --c-lilac: #cc99cc; --c-violet: #9999ff;
+          --c-sky: #99ccff; --c-tan: #ffcc66; --c-red: #cc6666; --ink: #f7e3c4; --ink-2: #c9a678;
+          --console-font: "Antonio", "Oswald", "Avenir Next Condensed", "Arial Narrow", "Helvetica Neue", sans-serif; }
+  .stApp, .stApp p, .stApp label, .stApp li, .stApp button, .stApp input, .stApp summary,
+  .stApp [data-testid="stMarkdownContainer"], .stApp [data-testid="stCaptionContainer"] {
+    font-family: var(--console-font) !important; font-stretch: condensed; letter-spacing: .03em; }
+  .stApp h1, .stApp h2, .stApp h3 { font-family: var(--console-font) !important; text-transform: uppercase;
+    letter-spacing: .08em; color: var(--c-orange) !important; font-weight: 500; }
+  header[data-testid="stHeader"] { background: #000; }
+  .block-container { padding-top: 3.2rem; padding-bottom: 1rem; }
+
+  /* Buttons become console pills */
+  .stApp .stButton button, .stApp .stLinkButton a, .stApp .stDownloadButton button {
+    border-radius: 999px; border: 0; background: var(--c-violet); color: #000 !important;
+    text-transform: uppercase; letter-spacing: .08em; font-weight: 500; justify-content: flex-end; }
+  .stApp .stButton button p, .stApp .stLinkButton a p { color: #000 !important; }
+  .stApp .stButton button:hover, .stApp .stLinkButton a:hover { filter: brightness(1.15); color: #000 !important; }
+  .stApp .stLinkButton a { background: var(--c-orange); }
+  .st-key-quit button { background: var(--c-red) !important; }
+  .st-key-reload button { background: var(--c-sky) !important; }
+
+  /* Sidebar as a console rail */
+  section[data-testid="stSidebar"] { background: #000; border-right: 0; }
+  section[data-testid="stSidebar"] > div { border-left: 22px solid var(--c-lilac);
+    border-top-left-radius: 0; }
+  section[data-testid="stSidebar"] h3 { background: var(--c-orange); color: #000 !important;
+    padding: 2px 12px; border-radius: 0 999px 999px 0; font-size: 1rem; margin-left: -1rem; }
+  .stApp [data-baseweb="input"], .stApp [data-baseweb="select"] > div { border-radius: 4px; }
+  [data-testid="stExpander"] details { border: 0; border-left: 6px solid var(--c-peach); border-radius: 0; }
+  [data-testid="stExpander"] summary { text-transform: uppercase; letter-spacing: .06em; }
+  .stApp code { color: var(--c-tan); }
+
+  /* Header bar */
+  .lcars-head { display: flex; align-items: stretch; gap: 6px; height: 34px; margin: 0 0 10px 0; }
+  .lcars-head .cap { width: 34px; background: var(--c-orange); border-radius: 999px 0 0 999px; }
+  .lcars-head .seg { background: var(--c-peach); width: 60px; }
+  .lcars-head .grow { flex: 1; background: var(--c-lilac); }
+  .lcars-head .end { width: 34px; background: var(--c-violet); border-radius: 0 999px 999px 0; }
+  .lcars-head .title { color: var(--c-orange); font-family: var(--console-font); font-size: 28px; line-height: 34px;
+    text-transform: uppercase; letter-spacing: .12em; padding: 0 8px; white-space: nowrap; }
+  .lcars-head .stardate { color: var(--ink-2); font-family: var(--console-font); font-size: 13px; line-height: 34px;
+    letter-spacing: .1em; padding: 0 8px; white-space: nowrap; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 8px 0; font-size: 0.85rem;
+            text-transform: uppercase; letter-spacing: .06em; }
   .legend .item { display: flex; align-items: center; gap: 6px; }
   .legend .sw { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-  .legend .sq { border-radius: 2px; }
-  .legend .types { opacity: 0.65; }
+  .legend .sq { width: 16px; border-radius: 999px; }
+  .legend .types { color: var(--ink-2); text-transform: none; letter-spacing: .02em; }
+  .panel-head { background: var(--c-tan); color: #000; padding: 2px 12px; border-radius: 999px 0 0 999px;
+    text-transform: uppercase; letter-spacing: .1em; font-family: var(--console-font); text-align: right;
+    margin-bottom: 8px; }
+  .offline { position: fixed; inset: 0; background: #000; z-index: 999999; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 12px; font-family: var(--console-font); text-transform: uppercase; }
+  .offline .big { color: var(--c-orange); font-size: 42px; letter-spacing: .2em; }
+  .offline .small { color: var(--ink-2); letter-spacing: .12em; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -64,6 +115,19 @@ ss = st.session_state
 ss.setdefault("selected", None)
 ss.setdefault("last_click", None)
 ss.setdefault("focus", None)
+ss.setdefault("dims", 3)
+ss.setdefault("quitting", False)
+
+if ss.quitting:
+    st.markdown('<div class="offline"><div class="big">Mind map offline</div>'
+                '<div class="small">The app has stopped · you can close this tab</div>'
+                '<div class="small">Ask Claude to open the mind map to start it again</div></div>',
+                unsafe_allow_html=True)
+    # Browsers only let a page close tabs that a script opened; try anyway.
+    components.html("<script>setTimeout(() => { try { window.top.close(); } catch (e) {} }, 150);</script>",
+                    height=0)
+    appctl.quit_self()
+    st.stop()
 
 
 def plural(n: int, word: str) -> str:
@@ -79,7 +143,7 @@ def select(node_id: str | None, focus: bool = True) -> None:
 # ------------------------------------------------------------------ sidebar
 
 with st.sidebar:
-    st.title("🧠 Mind map")
+    st.title("Mind map")
     query = st.text_input("Search", placeholder="Label, e.g. PROJ-123", key="query")
 
     st.subheader("Filters")
@@ -100,11 +164,14 @@ with st.sidebar:
     st.subheader("View")
     show_chats = st.toggle("Show chats", value=True,
                            help="Off: entities discussed in the same chats are linked directly.")
-    dims = 3 if st.radio("Layout", ["3D", "2D"], horizontal=True) == "3D" else 2
     labels = st.radio("Labels", ["top", "all", "none"], horizontal=True,
                       format_func={"top": "Top 40", "all": "All", "none": "None"}.get)
     height = st.slider("Height", 480, 1200, 720, step=40)
-    if st.button("Reload data", width="stretch"):
+    if st.button("Reload data", width="stretch", key="reload"):
+        st.rerun()
+    if st.button("Quit", width="stretch", key="quit",
+                 help="Stop the mind map server and close this tab"):
+        ss.quitting = True
         st.rerun()
 
     s = {"chats": len(snap.chats), "entities": sum(1 for i in snap.nodes if snap.primary(i) == i)}
@@ -268,6 +335,14 @@ def show_chat(chat_id: str) -> None:
 
 # --------------------------------------------------------------------- page
 
+from datetime import date as _date  # noqa: E402
+
+_today = _date.today()
+stardate = f"{_today.year}.{_today.timetuple().tm_yday:03d}"
+st.markdown('<div class="lcars-head"><div class="cap"></div><div class="title">Claude mind map</div>'
+            '<div class="seg"></div><div class="grow"></div>'
+            f'<div class="stardate">Stardate {stardate}</div><div class="end"></div></div>',
+            unsafe_allow_html=True)
 st.markdown(legend_html(), unsafe_allow_html=True)
 graph_col, detail_col = st.columns([3, 1], gap="medium")
 
@@ -276,14 +351,18 @@ with graph_col:
     clicked = graph_component(
         graph=payload,
         data_key=hashlib.sha1(payload.encode()).hexdigest(),
-        dims=dims, labels=labels, height=height,
+        dims=ss.dims, labels=labels, height=height,
         selected=ss.selected, focus=ss.focus,
         key="graph", default=None,
     )
     if clicked and clicked.get("t") != ss.last_click:
         ss.last_click = clicked.get("t")
-        select(clicked.get("selected"), focus=False)
-        st.rerun()
+        # Each value carries the graph's whole state (selection and view), not just the latest event.
+        if clicked.get("dims") in (2, 3):
+            ss.dims = clicked["dims"]                 # the graph has already switched
+        if clicked.get("selected") != ss.selected:
+            select(clicked.get("selected"), focus=False)
+            st.rerun()
 
 with detail_col:
     sel = ss.selected
@@ -292,7 +371,7 @@ with detail_col:
     elif sel and sel.startswith("c:"):
         show_chat(sel[2:])
     else:
-        st.subheader("Details", anchor=False)
+        st.markdown('<div class="panel-head">Details</div>', unsafe_allow_html=True)
         st.caption("Click a node to see its conversations, links and relationships. "
                    "⌘/Ctrl-click a node to open its link directly.")
 
